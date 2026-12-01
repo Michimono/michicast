@@ -72,7 +72,7 @@ Droplet operations (admins, 2FA reset, moderation, plans, registration, Horizon,
 
 ## Checks
 
-Run these before committing; CI enforces the same checks. The workflow in `.github/workflows/ci.yml` runs them on every pull request against a MySQL service container.
+Run these before committing; CI enforces the same checks. Vitest has its own job. PHPUnit runs against a MySQL service container, after the frontend build.
 
 ```sh
 composer test      # PHPUnit against the michicast_test schema
