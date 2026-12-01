@@ -11,7 +11,6 @@ use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
-use Illuminate\Support\Facades\Http;
 use Throwable;
 
 /**
@@ -37,11 +36,12 @@ class WebPageSourceProvider implements SourceProvider
 
     private const MAX_ITEM_LIMIT = 100;
 
-    private const MAX_RESPONSE_BYTES = 2_097_152;
-
     private const USER_AGENT = 'Michicast/1.0 (+https://github.com/Michimono/michicast)';
 
-    public function __construct(private HtmlSelectorParser $parser = new DomCssHtmlSelectorParser) {}
+    public function __construct(
+        private HtmlSelectorParser $parser = new DomCssHtmlSelectorParser,
+        private PublicHttp $http = new PublicHttp,
+    ) {}
 
     public function type(): string
     {
@@ -59,7 +59,7 @@ class WebPageSourceProvider implements SourceProvider
     public function configurationRules(): array
     {
         return [
-            'page_url' => ['required', 'url', 'max:2048'],
+            'page_url' => ['required', 'url:http,https', 'max:2048'],
             'item_selector' => ['required', 'string', 'max:512'],
             'title_selector' => ['required', 'string', 'max:512'],
             'link_selector' => ['required', 'string', 'max:512'],
@@ -432,14 +432,20 @@ class WebPageSourceProvider implements SourceProvider
     private function downloadHtml(string $pageUrl): string
     {
         try {
-            $response = Http::timeout(self::TIMEOUT_SECONDS)
-                ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
-                ->retry(self::RETRY_TIMES, self::RETRY_SLEEP_MS, throw: false)
-                ->withUserAgent(self::USER_AGENT)
-                ->withHeaders([
+            $response = $this->http->get(
+                url: $pageUrl,
+                headers: [
                     'Accept' => 'text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8',
-                ])
-                ->get($pageUrl);
+                ],
+                timeoutSeconds: self::TIMEOUT_SECONDS,
+                connectTimeoutSeconds: self::CONNECT_TIMEOUT_SECONDS,
+                retries: self::RETRY_TIMES,
+                retrySleepMilliseconds: self::RETRY_SLEEP_MS,
+                userAgent: self::USER_AGENT,
+                oversizedMessage: 'The page is larger than the '.PublicHttp::MAX_RESPONSE_BYTES.' byte limit.',
+            );
+        } catch (SourceFetchFailedException $exception) {
+            throw $exception;
         } catch (ConnectionException $exception) {
             throw new SourceFetchFailedException(
                 $this->connectionFailureMessage($exception),
@@ -457,23 +463,7 @@ class WebPageSourceProvider implements SourceProvider
             );
         }
 
-        $contentLength = $response->header('Content-Length');
-
-        if (is_numeric($contentLength) && (int) $contentLength > self::MAX_RESPONSE_BYTES) {
-            throw new SourceFetchFailedException(
-                'The page is larger than the '.self::MAX_RESPONSE_BYTES.' byte limit.',
-            );
-        }
-
-        $html = $response->body();
-
-        if (strlen($html) > self::MAX_RESPONSE_BYTES) {
-            throw new SourceFetchFailedException(
-                'The page is larger than the '.self::MAX_RESPONSE_BYTES.' byte limit.',
-            );
-        }
-
-        return $html;
+        return $response->body();
     }
 
     private function resolveUrl(string $href, string $baseUrl): ?string

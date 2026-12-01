@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Exceptions\SourceFetchFailedException;
 use App\Models\ContentItem;
 use App\Models\Project;
+use App\Support\PublicUrl;
 use App\Support\SourceDefinition;
 use App\Support\SourceProviderRegistry;
 use App\Support\WebPageSourceProvider;
@@ -308,6 +309,32 @@ class WebPageSourceProviderTest extends TestCase
 
         $this->assertCount(1, $items);
         $this->assertSame('City opens the riverside park', $items[0]->title);
+    }
+
+    public function test_a_non_public_page_url_is_refused_before_connecting(): void
+    {
+        Http::fake();
+
+        $result = $this->provider()->testConnection($this->definition(config: [
+            'page_url' => 'http://192.168.1.20/news/',
+            'item_selector' => 'article',
+            'title_selector' => 'h2',
+            'link_selector' => 'a',
+        ]));
+
+        $this->assertFalse($result->successful);
+        $this->assertSame(PublicUrl::NOT_PUBLIC, $result->message);
+        Http::assertNothingSent();
+    }
+
+    public function test_a_page_url_must_be_http_or_https(): void
+    {
+        $rules = [
+            'page_url' => $this->app->make(SourceProviderRegistry::class)->configurationRules('web_page')['page_url'],
+        ];
+
+        $this->assertTrue(Validator::make(['page_url' => 'https://example.com/news/'], $rules)->passes());
+        $this->assertFalse(Validator::make(['page_url' => 'file:///tmp/page.html'], $rules)->passes());
     }
 
     public function test_an_oversized_page_is_a_structured_failure(): void
