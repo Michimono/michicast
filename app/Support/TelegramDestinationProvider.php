@@ -24,6 +24,15 @@ class TelegramDestinationProvider implements DestinationProvider
 
     private const API_BASE = 'https://api.telegram.org';
 
+    /**
+     * The longest photo caption Telegram accepts.
+     */
+    public const MAX_CAPTION_LENGTH = 1024;
+
+    public const SEND_IMAGES_ON = 'on';
+
+    public const SEND_IMAGES_OFF = 'off';
+
     public function __construct(
         private TelegramMessageFormatter $formatter = new TelegramMessageFormatter,
         private SecretRedactor $secrets = new SecretRedactor,
@@ -49,6 +58,10 @@ class TelegramDestinationProvider implements DestinationProvider
             'parse_mode' => ['nullable', 'string', Rule::in([
                 TelegramMessageFormatter::PARSE_MODE_HTML,
                 TelegramMessageFormatter::PARSE_MODE_MARKDOWN_V2,
+            ])],
+            'send_images' => ['nullable', 'string', Rule::in([
+                self::SEND_IMAGES_ON,
+                self::SEND_IMAGES_OFF,
             ])],
         ];
     }
@@ -76,6 +89,17 @@ class TelegramDestinationProvider implements DestinationProvider
                 options: [
                     TelegramMessageFormatter::PARSE_MODE_HTML => 'HTML',
                     TelegramMessageFormatter::PARSE_MODE_MARKDOWN_V2 => 'Markdown V2',
+                ],
+            ),
+            new ConfigurationField(
+                name: 'send_images',
+                label: 'Images',
+                optional: true,
+                type: ConfigurationFieldType::Select,
+                hint: 'Sends the first image as a photo with the text as its caption. Text longer than 1024 characters, or an image Telegram cannot load, is sent as a plain message instead.',
+                options: [
+                    self::SEND_IMAGES_ON => 'Send the image with the message',
+                    self::SEND_IMAGES_OFF => 'Text only',
                 ],
             ),
         ];
@@ -112,8 +136,8 @@ class TelegramDestinationProvider implements DestinationProvider
     {
         return new DestinationProviderCapabilities(
             supportsConnectionTest: true,
-            // Text only until Telegram sends pictures (#251).
-            media: DestinationMediaSupport::none(),
+            // One picture per message, sent as a photo with the text as its caption.
+            media: DestinationMediaSupport::of([MediaList::TYPE_IMAGE], 1),
             maxTextLength: TelegramMessageFormatter::MAX_LENGTH,
         );
     }
@@ -166,13 +190,59 @@ class TelegramDestinationProvider implements DestinationProvider
                 : TelegramMessageFormatter::PARSE_MODE_HTML,
         );
 
-        try {
-            $response = $this->send($token, 'sendMessage', [
+        $image = $this->imageUrl($destination, $message);
+
+        if ($image !== null && mb_strlen($formatted['text']) <= self::MAX_CAPTION_LENGTH) {
+            $photo = $this->attempt($token, 'sendPhoto', [
                 'chat_id' => $chatId,
-                'text' => $formatted['text'],
+                'photo' => $image,
+                'caption' => $formatted['text'],
                 'parse_mode' => $formatted['parse_mode'],
-                'disable_web_page_preview' => false,
             ]);
+
+            // Telegram answers 400 when it cannot load or use the picture
+            // (bad URL, too large, wrong type). The text still goes out.
+            if (! $photo instanceof Response || $photo->status() !== 400) {
+                return $photo instanceof Response ? $this->deliveryFromResponse($photo, $token) : $photo;
+            }
+        }
+
+        $response = $this->attempt($token, 'sendMessage', [
+            'chat_id' => $chatId,
+            'text' => $formatted['text'],
+            'parse_mode' => $formatted['parse_mode'],
+            'disable_web_page_preview' => false,
+        ]);
+
+        return $response instanceof Response ? $this->deliveryFromResponse($response, $token) : $response;
+    }
+
+    /**
+     * The picture to send as a photo: the first image the message carries,
+     * unless the destination is set to text only.
+     */
+    private function imageUrl(DestinationDefinition $destination, PreparedMessage $message): ?string
+    {
+        if ($destination->config('send_images') === self::SEND_IMAGES_OFF) {
+            return null;
+        }
+
+        foreach (MediaList::normalize($message->media) as $entry) {
+            if ($entry['type'] === MediaList::TYPE_IMAGE) {
+                return $entry['url'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function attempt(#[\SensitiveParameter] string $token, string $method, array $payload): Response|DeliveryResult
+    {
+        try {
+            return $this->send($token, $method, $payload);
         } catch (ConnectionException $exception) {
             return DeliveryResult::transientFailure(
                 $this->failureDetail('Telegram did not answer in time.', $token, $exception),
@@ -182,8 +252,6 @@ class TelegramDestinationProvider implements DestinationProvider
                 $this->failureDetail('Telegram could not be reached.', $token, $exception),
             );
         }
-
-        return $this->deliveryFromResponse($response, $token);
     }
 
     /**

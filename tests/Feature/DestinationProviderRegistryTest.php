@@ -62,8 +62,9 @@ class DestinationProviderRegistryTest extends TestCase
     {
         $registry = $this->registry();
 
-        $this->assertFalse($registry->capabilities('telegram')->supportsMedia());
-        $this->assertFalse($registry->mediaSupport('telegram')->acceptsAny());
+        $this->assertTrue($registry->capabilities('telegram')->supportsMedia());
+        $this->assertSame(['image'], $registry->mediaSupport('telegram')->types);
+        $this->assertSame(1, $registry->mediaSupport('telegram')->maxCount);
         $this->assertFalse($registry->mediaSupport('not-registered')->acceptsAny());
         $this->assertFalse($registry->mediaSupport(null)->acceptsAny());
         $this->assertTrue($registry->mediaSupport('recording')->acceptsAny());

@@ -60,6 +60,168 @@ class TelegramDestinationProviderTest extends TestCase
         });
     }
 
+    public function test_a_message_with_an_image_is_sent_as_a_photo_with_a_caption(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendPhoto' => Http::response([
+                'ok' => true,
+                'result' => ['message_id' => 77],
+            ], 200),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage('Launch day', 'https://example.com/launch', [
+                ['type' => 'video', 'url' => 'https://cdn.example.com/clip.mp4'],
+                ['type' => 'image', 'url' => 'https://cdn.example.com/one.jpg'],
+                ['type' => 'image', 'url' => 'https://cdn.example.com/two.jpg'],
+            ]),
+        );
+
+        $this->assertTrue($result->successful);
+        $this->assertSame('77', $result->externalReference);
+
+        Http::assertSentCount(1);
+        Http::assertSent(function ($request): bool {
+            $data = $request->data();
+
+            return str_contains($request->url(), '/botsecret-bot-token/sendPhoto')
+                && $data['chat_id'] === '@pocketnews'
+                && $data['photo'] === 'https://cdn.example.com/one.jpg'
+                && $data['parse_mode'] === 'HTML'
+                && str_contains($data['caption'], 'Launch day')
+                && str_contains($data['caption'], 'https://example.com/launch')
+                && ! array_key_exists('text', $data);
+        });
+    }
+
+    public function test_a_message_without_an_image_is_sent_as_text(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 5]], 200),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage('Launch day', null, [
+                ['type' => 'video', 'url' => 'https://cdn.example.com/clip.mp4'],
+            ]),
+        );
+
+        $this->assertTrue($result->successful);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/sendPhoto'));
+    }
+
+    public function test_text_longer_than_a_caption_is_sent_as_a_plain_message(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 6]], 200),
+        ]);
+
+        $body = str_repeat('a', TelegramDestinationProvider::MAX_CAPTION_LENGTH + 1);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage($body, null, [['type' => 'image', 'url' => 'https://cdn.example.com/one.jpg']]),
+        );
+
+        $this->assertTrue($result->successful);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && $request->data()['text'] === $body);
+    }
+
+    public function test_a_caption_at_the_limit_still_goes_with_the_photo(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendPhoto' => Http::response(['ok' => true, 'result' => ['message_id' => 8]], 200),
+        ]);
+
+        $body = str_repeat('a', TelegramDestinationProvider::MAX_CAPTION_LENGTH);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage($body, null, [['type' => 'image', 'url' => 'https://cdn.example.com/one.jpg']]),
+        );
+
+        $this->assertTrue($result->successful);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendPhoto')
+            && $request->data()['caption'] === $body);
+    }
+
+    public function test_a_rejected_image_falls_back_to_the_text(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendPhoto' => Http::response([
+                'ok' => false,
+                'error_code' => 400,
+                'description' => 'Bad Request: wrong file identifier/HTTP URL specified',
+            ], 400),
+            'api.telegram.org/bot*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 9]], 200),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage('Launch day', 'https://example.com/launch', [
+                ['type' => 'image', 'url' => 'https://cdn.example.com/missing.jpg'],
+            ]),
+        );
+
+        $this->assertTrue($result->successful);
+        $this->assertSame('9', $result->externalReference);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/sendMessage')
+            && str_contains($request->data()['text'], 'Launch day'));
+    }
+
+    public function test_a_photo_that_cannot_reach_telegram_is_retried_later_not_sent_as_text(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendPhoto' => Http::response([
+                'ok' => false,
+                'error_code' => 429,
+                'description' => 'Too Many Requests: retry after 7',
+                'parameters' => ['retry_after' => 7],
+            ], 429),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage('Launch day', null, [['type' => 'image', 'url' => 'https://cdn.example.com/one.jpg']]),
+        );
+
+        $this->assertFalse($result->successful);
+        $this->assertSame(DeliveryFailure::Transient, $result->failure);
+        $this->assertSame(7, $result->retryAfterSeconds);
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/sendMessage'));
+    }
+
+    public function test_images_can_be_turned_off_for_a_destination(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 10]], 200),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(['chat_id' => '@pocketnews', 'send_images' => TelegramDestinationProvider::SEND_IMAGES_OFF]),
+            new PreparedMessage('Launch day', null, [['type' => 'image', 'url' => 'https://cdn.example.com/one.jpg']]),
+        );
+
+        $this->assertTrue($result->successful);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/sendPhoto'));
+    }
+
+    public function test_the_images_setting_accepts_only_on_or_off(): void
+    {
+        $rules = $this->provider()->configurationRules();
+
+        $this->assertFalse(validator(['chat_id' => '@a', 'send_images' => 'on'], $rules)->fails());
+        $this->assertFalse(validator(['chat_id' => '@a', 'send_images' => 'off'], $rules)->fails());
+        $this->assertFalse(validator(['chat_id' => '@a'], $rules)->fails());
+        $this->assertTrue(validator(['chat_id' => '@a', 'send_images' => 'sometimes'], $rules)->fails());
+    }
+
     public function test_html_special_characters_are_escaped(): void
     {
         $formatted = (new TelegramMessageFormatter)->format(
