@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Exceptions\SourceFetchFailedException;
 use App\Models\ContentItem;
 use App\Models\Project;
+use App\Support\PublicHttp;
+use App\Support\PublicUrl;
 use App\Support\RssFeedParser;
 use App\Support\RssSourceProvider;
 use App\Support\SourceDefinition;
@@ -13,6 +15,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Validator;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -332,6 +335,46 @@ class RssSourceProviderTest extends TestCase
         $this->expectExceptionMessage('The feed is not a recognised RSS or Atom document.');
 
         $this->provider()->fetch($this->definition());
+    }
+
+    public function test_a_non_public_feed_url_is_refused_before_connecting(): void
+    {
+        Http::fake();
+
+        $result = $this->provider()->testConnection($this->definition(config: [
+            'feed_url' => 'http://127.0.0.1/feed.xml',
+        ]));
+
+        $this->assertFalse($result->successful);
+        $this->assertSame(PublicUrl::NOT_PUBLIC, $result->message);
+        Http::assertNothingSent();
+    }
+
+    public function test_an_oversized_feed_is_a_structured_failure(): void
+    {
+        Http::fake([
+            'https://example.com/feed.xml' => Http::response('<rss></rss>', 200, [
+                'Content-Length' => (string) (PublicHttp::MAX_RESPONSE_BYTES + 1),
+            ]),
+        ]);
+
+        $result = $this->provider()->testConnection($this->definition());
+
+        $this->assertFalse($result->successful);
+        $this->assertSame(
+            'The feed is larger than the '.PublicHttp::MAX_RESPONSE_BYTES.' byte limit.',
+            $result->message,
+        );
+    }
+
+    public function test_a_feed_url_must_be_http_or_https(): void
+    {
+        $rules = [
+            'feed_url' => $this->app->make(SourceProviderRegistry::class)->configurationRules('rss')['feed_url'],
+        ];
+
+        $this->assertTrue(Validator::make(['feed_url' => 'https://example.com/feed.xml'], $rules)->passes());
+        $this->assertFalse(Validator::make(['feed_url' => 'ftp://example.com/feed.xml'], $rules)->passes());
     }
 
     public function test_the_item_limit_keeps_only_the_newest_entries(): void

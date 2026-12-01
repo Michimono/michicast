@@ -8,7 +8,6 @@ use App\Models\ContentItem;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
-use Illuminate\Support\Facades\Http;
 use Throwable;
 
 /**
@@ -30,7 +29,10 @@ class RssSourceProvider implements SourceProvider
 
     private const USER_AGENT = 'Michicast/1.0 (+https://github.com/Michimono/michicast)';
 
-    public function __construct(private RssFeedParser $parser = new RssFeedParser) {}
+    public function __construct(
+        private RssFeedParser $parser = new RssFeedParser,
+        private PublicHttp $http = new PublicHttp,
+    ) {}
 
     public function type(): string
     {
@@ -48,7 +50,7 @@ class RssSourceProvider implements SourceProvider
     public function configurationRules(): array
     {
         return [
-            'feed_url' => ['required', 'url', 'max:2048'],
+            'feed_url' => ['required', 'url:http,https', 'max:2048'],
             'item_limit' => ['nullable', 'integer', 'min:1', 'max:'.self::MAX_ITEM_LIMIT],
         ];
     }
@@ -153,14 +155,20 @@ class RssSourceProvider implements SourceProvider
         $feedUrl = trim($feedUrl);
 
         try {
-            $response = Http::timeout(self::TIMEOUT_SECONDS)
-                ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
-                ->retry(self::RETRY_TIMES, self::RETRY_SLEEP_MS, throw: false)
-                ->withUserAgent(self::USER_AGENT)
-                ->withHeaders([
+            $response = $this->http->get(
+                url: $feedUrl,
+                headers: [
                     'Accept' => 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
-                ])
-                ->get($feedUrl);
+                ],
+                timeoutSeconds: self::TIMEOUT_SECONDS,
+                connectTimeoutSeconds: self::CONNECT_TIMEOUT_SECONDS,
+                retries: self::RETRY_TIMES,
+                retrySleepMilliseconds: self::RETRY_SLEEP_MS,
+                userAgent: self::USER_AGENT,
+                oversizedMessage: 'The feed is larger than the '.PublicHttp::MAX_RESPONSE_BYTES.' byte limit.',
+            );
+        } catch (SourceFetchFailedException $exception) {
+            throw $exception;
         } catch (ConnectionException $exception) {
             throw new SourceFetchFailedException(
                 $this->connectionFailureMessage($exception),
