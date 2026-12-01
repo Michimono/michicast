@@ -128,12 +128,13 @@ GitHub still runs `.github/workflows/ci.yml` on the PR, but the agent does not w
 
 | CI job | Local command |
 | --- | --- |
+| JavaScript | `npm test`, and `npm ci` first when `package-lock.json` changed |
 | Tests | `php artisan migrate` (test database), then `composer test` |
 | Style | `composer lint` — or `vendor/bin/pint --dirty --format agent` to fix, which satisfies it |
 | Static analysis | `composer analyse` |
 | Frontend build (part of Tests) | `npm run build`, and `npm ci` first when `package-lock.json` changed |
 
-Skip a job only when the branch cannot affect it — no PHP changed, so no Pint; no JS, CSS or `package.json` changed, so no build. Everything else runs.
+Skip a job only when the branch cannot affect it — no PHP changed, so no Pint; no JS, CSS, `package.json`, or editor tests changed, so no `npm test` and no build. Everything else runs.
 
 Fix failures locally and re-run until they pass, then push. Never poll the PR's checks, never sleep waiting for them, and never make the handoff conditional on them. If GitHub later disagrees with the local run, the human says so and the fix loop starts again from a new commit.
 

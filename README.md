@@ -72,13 +72,14 @@ Droplet operations (admins, 2FA reset, moderation, plans, registration, Horizon,
 
 ## Checks
 
-Run these before committing; CI enforces the same three. The workflow in `.github/workflows/ci.yml` runs them on every pull request against a MySQL service container.
+Run these before committing; CI enforces the same checks. Vitest has its own job. PHPUnit runs against a MySQL service container, after the frontend build.
 
 ```sh
 composer test      # PHPUnit against the michicast_test schema
 composer lint      # Pint in check mode, reports violations without fixing
 composer format    # Pint, fixes style in place
 composer analyse   # PHPStan with the Larastan extension at level 5
+npm test           # Vitest for the pipeline and mapping editors
 ```
 
 `composer update` does not run `boost:update`. When you deliberately want Boost's stock guidelines or skills refreshed, run `php artisan boost:update` yourself and review the diff before committing. That rewrites only the `<laravel-boost-guidelines>` block at the top of `AGENTS.md`; the house rules below it are preserved. Do not run `php artisan boost:install` â€” Boost is already installed, and the installer rewrites `AGENTS.md` and the skills under `.cursor/skills/` from scratch.
