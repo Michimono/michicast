@@ -115,17 +115,27 @@ readonly class BroadcastFilterRule
         };
     }
 
+    /**
+     * A list field contains the value when any of its elements does, so
+     * "does not contain" holds only when none of them do.
+     */
     private function fieldContains(ContentItem $item, bool $mustContain): bool
     {
-        $haystack = $this->textOf($item);
-
         $needle = (string) ($this->value ?? '');
 
         if ($needle === '') {
             return ! $mustContain;
         }
 
-        $found = Str::contains(Str::lower($haystack), Str::lower($needle));
+        $found = false;
+
+        foreach ($this->textsOf($item) as $haystack) {
+            if (Str::contains(Str::lower($haystack), Str::lower($needle))) {
+                $found = true;
+
+                break;
+            }
+        }
 
         return $mustContain ? $found : ! $found;
     }
@@ -138,7 +148,13 @@ readonly class BroadcastFilterRule
             return false;
         }
 
-        return BoundedRegex::matches($pattern, $this->textOf($item));
+        foreach ($this->textsOf($item) as $text) {
+            if (BoundedRegex::matches($pattern, $text)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function publishedWithinHours(ContentItem $item, CarbonInterface $now): bool
@@ -162,15 +178,22 @@ readonly class BroadcastFilterRule
     private function authorEquals(ContentItem $item): bool
     {
         $expected = trim((string) ($this->value ?? ''));
-        $actual = trim($this->field === null || $this->field === 'author'
-            ? (string) ($item->author ?? '')
-            : $this->textOf($item));
 
         if ($expected === '') {
             return false;
         }
 
-        return Str::lower($actual) === Str::lower($expected);
+        $actuals = $this->field === null || $this->field === 'author'
+            ? [(string) ($item->author ?? '')]
+            : $this->textsOf($item);
+
+        foreach ($actuals as $actual) {
+            if (Str::lower(trim($actual)) === Str::lower($expected)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -193,14 +216,70 @@ readonly class BroadcastFilterRule
         return $value !== null;
     }
 
-    private function textOf(ContentItem $item): string
+    /**
+     * The texts a rule checks. The shared fields are read straight off the
+     * item; any other field is read the way a mapping reads it. A list gives
+     * one text per element (a media entry gives its URL), and a field the
+     * item does not have gives none.
+     *
+     * @return list<string>
+     */
+    private function textsOf(ContentItem $item): array
     {
-        return match ($this->field) {
+        $shared = match ($this->field) {
+            null, '', 'title' => (string) ($item->title ?? ''),
             'body' => (string) ($item->body ?? ''),
             'author' => (string) ($item->author ?? ''),
             'link' => (string) ($item->canonical_url ?? ''),
-            default => (string) ($item->title ?? ''),
+            default => null,
         };
+
+        if ($shared !== null) {
+            return [$shared];
+        }
+
+        $value = ContentItemSourceData::from($item)[(string) $this->field] ?? null;
+
+        if (! is_array($value)) {
+            $text = self::textOfScalar($value);
+
+            return $text === null ? [] : [$text];
+        }
+
+        if (! array_is_list($value)) {
+            $value = [$value];
+        }
+
+        $texts = [];
+
+        foreach ($value as $element) {
+            $text = is_array($element)
+                ? self::textOfScalar($element['url'] ?? null)
+                : self::textOfScalar($element);
+
+            if ($text !== null) {
+                $texts[] = $text;
+            }
+        }
+
+        return $texts;
+    }
+
+    private static function textOfScalar(mixed $value): ?string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if (is_int($value) || is_float($value)) {
+            return (string) $value;
+        }
+
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+
+        return null;
     }
 
     private function fieldLabel(): string

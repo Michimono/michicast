@@ -352,6 +352,86 @@ class PipelineGraphCompilerTest extends TestCase
         $this->assertSame('Rule 1: choose the field to check.', $messages['spaced']);
     }
 
+    public function test_a_text_rule_may_name_any_field_of_the_upstream_source(): void
+    {
+        $compilation = $this->compile([
+            'nodes' => [
+                $this->node('s', 'source', ['source_id' => 3]),
+                $this->node('f', 'filter', ['rules' => [
+                    ['type' => 'contains', 'field' => 'linked_url', 'value' => ' i.redd.it '],
+                    ['type' => 'title_matches', 'field' => 'text', 'value' => '^Pulled'],
+                    ['type' => 'is_not_set', 'field' => 'preview_image'],
+                ]]),
+                $this->node('d', 'destination', ['destination_id' => 10]),
+            ],
+            'edges' => [$this->edge('s', 'f'), $this->edge('f', 'd')],
+        ]);
+
+        $this->assertFalse($compilation->hasErrors());
+        $this->assertSame(
+            ['rules' => [
+                ['type' => 'contains', 'field' => 'linked_url', 'value' => 'i.redd.it'],
+                ['type' => 'title_matches', 'field' => 'text', 'value' => '^Pulled'],
+                ['type' => 'is_not_set', 'field' => 'preview_image'],
+            ]],
+            $this->routeByKey($compilation, '3:10')->filter,
+        );
+    }
+
+    public function test_a_rule_on_a_field_the_upstream_source_lacks_blocks_that_path(): void
+    {
+        $compilation = $this->compile([
+            'nodes' => [
+                $this->node('reddit', 'source', ['source_id' => 3]),
+                $this->node('rss', 'source', ['source_id' => 4]),
+                $this->node('f', 'filter', ['rules' => [
+                    ['type' => 'contains', 'field' => 'title', 'value' => 'cards'],
+                    ['type' => 'does_not_contain', 'field' => 'linked_url', 'value' => 'youtube'],
+                ]]),
+                $this->node('d', 'destination', ['destination_id' => 10]),
+            ],
+            'edges' => [
+                $this->edge('reddit', 'f'),
+                $this->edge('rss', 'f'),
+                $this->edge('f', 'd'),
+            ],
+        ]);
+
+        $keys = array_map(static fn (CompiledRoute $route): string => $route->key(), $compilation->routes);
+        $this->assertSame(['3:10'], $keys);
+        $this->assertTrue($compilation->hasErrors());
+
+        $errors = [];
+
+        foreach ($compilation->issues as $issue) {
+            if ($issue->isError()) {
+                $errors[] = [$issue->nodeId, $issue->message];
+            }
+        }
+
+        $this->assertSame([['f', 'Rule 2: Blog feed has no field “linked_url”. Choose one of its fields.']], $errors);
+    }
+
+    public function test_text_rules_reject_bad_field_names_and_publish_time(): void
+    {
+        $compilation = $this->compile([
+            'nodes' => [
+                $this->node('spaced', 'filter', ['rules' => [['type' => 'contains', 'field' => 'linked url', 'value' => 'x']]]),
+                $this->node('time', 'filter', ['rules' => [['type' => 'contains', 'field' => 'published_at', 'value' => '2026']]]),
+            ],
+            'edges' => [],
+        ]);
+
+        $messages = [];
+
+        foreach ($compilation->issues as $issue) {
+            $messages[$issue->nodeId] = $issue->message;
+        }
+
+        $this->assertSame('Rule 1: choose the field to check.', $messages['spaced']);
+        $this->assertSame('Rule 1: use Within the last or More than to check when the item was published.', $messages['time']);
+    }
+
     public function test_invalid_rules_are_reported_with_their_position(): void
     {
         $compilation = $this->compile([
@@ -379,6 +459,8 @@ class PipelineGraphCompilerTest extends TestCase
         $sources = new Collection([
             1 => $this->source(1, 'Feed one'),
             2 => $this->source(2, 'Feed two'),
+            3 => $this->source(3, 'Card pulls', 'reddit'),
+            4 => $this->source(4, 'Blog feed', 'rss'),
         ]);
         $destinations = new Collection([
             10 => $this->destination(10, 'Channel ten'),
@@ -417,9 +499,13 @@ class PipelineGraphCompilerTest extends TestCase
         return ['id' => "{$from}-{$to}", 'from' => $from, 'to' => $to];
     }
 
-    private function source(int $id, string $name): Source
+    /**
+     * The default type has no known schema, so filter fields on such a
+     * source are not checked against one.
+     */
+    private function source(int $id, string $name, string $type = 'unlisted'): Source
     {
-        return (new Source)->forceFill(['id' => $id, 'name' => $name, 'archived_at' => null]);
+        return (new Source)->forceFill(['id' => $id, 'name' => $name, 'type' => $type, 'archived_at' => null]);
     }
 
     private function destination(int $id, string $name, bool $archived = false): Destination
