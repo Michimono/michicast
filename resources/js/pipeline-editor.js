@@ -130,6 +130,12 @@
     let sources = Array.isArray(payload.sources) ? payload.sources : [];
     let destinations = Array.isArray(payload.destinations) ? payload.destinations : [];
     const traces = new Map((Array.isArray(payload.traces) ? payload.traces : []).map((trace) => [trace.edge_id, trace]));
+    const runTraces = new Map((Array.isArray(payload.run_traces) ? payload.run_traces : []).map((trace) => [trace.edge_id, trace]));
+    /*
+     * The connections show either the latest test or the latest live run,
+     * never a mix. The newer of the two is shown first.
+     */
+    let traceView = newestRunId(runTraces) > newestRunId(traces) ? 'run' : 'test';
 
     let dirty = false;
     let saving = false;
@@ -1321,6 +1327,75 @@
         return d + ' L' + last.x + ' ' + last.y;
     }
 
+    function newestRunId(map) {
+        let newest = 0;
+
+        map.forEach((trace) => {
+            newest = Math.max(newest, Number(trace.run_id) || 0);
+        });
+
+        return newest;
+    }
+
+    function activeTraces() {
+        return traceView === 'run' ? runTraces : traces;
+    }
+
+    function traceViewLabel() {
+        return traceView === 'run' ? 'Latest run' : 'Latest test';
+    }
+
+    function runUrl(runId) {
+        return urls.run ? urls.run.replace('__RUN__', encodeURIComponent(runId)) : null;
+    }
+
+    /* The switch between the latest test and the latest live run on the connections. */
+    function renderTraceSwitch() {
+        let host = root.querySelector('[data-trace-switch]');
+
+        if (!host) {
+            host = document.createElement('div');
+            host.setAttribute('data-trace-switch', '');
+            host.setAttribute('role', 'group');
+            host.setAttribute('aria-label', 'What the connections show');
+            host.className = 'absolute top-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-line bg-paper-raised p-1 shadow-sm';
+            root.appendChild(host);
+        }
+
+        if (traces.size === 0 && runTraces.size === 0) {
+            host.hidden = true;
+            host.innerHTML = '';
+
+            return;
+        }
+
+        const option = (view, label, map, hint) => {
+            const active = traceView === view;
+            const empty = map.size === 0;
+
+            return '<button type="button" class="cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 ' +
+                (active ? 'bg-ink text-paper-raised' : 'text-muted hover:bg-paper hover:text-ink') + '" data-trace-view="' + view + '" aria-pressed="' + (active ? 'true' : 'false') + '"' +
+                (empty ? ' disabled title="' + esc(hint) + '"' : ' title="Show the ' + esc(label.toLowerCase()) + ' on the connections"') + '>' + esc(label) + '</button>';
+        };
+
+        host.hidden = false;
+        host.innerHTML = option('test', 'Latest test', traces, 'No test has been run yet.') + option('run', 'Latest run', runTraces, 'No live run has been recorded yet.');
+    }
+
+    function setTraceView(view) {
+        if (view === traceView || (view === 'run' ? runTraces : traces).size === 0) {
+            return;
+        }
+
+        traceView = view;
+        renderTraceSwitch();
+        renderEdges();
+
+        if (panel.kind === 'edge' || panel.kind === 'node') {
+            renderPanel();
+        }
+    }
+
     /* A point halfway along a path, for the trace badge. */
     function pathMidpoint(pathEl) {
         try {
@@ -1356,7 +1431,7 @@
             }
 
             const geometry = edgeGeometry(edge);
-            const trace = traces.get(edge.id) || null;
+            const trace = activeTraces().get(edge.id) || null;
             const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
             group.classList.add('pipeline-edge-group');
             group.dataset.edgeId = edge.id;
@@ -1405,8 +1480,9 @@
 
             const label = trace.status === 'failed' ? '!' : String(trace.items_out);
             const width = Math.max(18, 8 + label.length * 7);
+            const someFailed = trace.status === 'failed' || Boolean(trace.outcomes && trace.outcomes.failed > 0);
             const badge = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-            badge.setAttribute('class', 'pipeline-edge-badge' + (trace.status === 'empty' ? ' is-empty' : '') + (trace.status === 'failed' ? ' is-failed' : ''));
+            badge.setAttribute('class', 'pipeline-edge-badge' + (trace.status === 'empty' ? ' is-empty' : '') + (someFailed ? ' is-failed' : ''));
             badge.setAttribute('transform', 'translate(' + (mid.x - width / 2) + ' ' + (mid.y - 9) + ')');
 
             const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -1420,7 +1496,8 @@
             text.textContent = label;
 
             const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-            title.textContent = trace.status_label + ' in the latest test';
+            title.textContent = trace.status_label + (traceView === 'run' ? ' in the latest run' : ' in the latest test') +
+                (trace.outcomes && trace.outcomes.failed > 0 ? ' (' + trace.outcomes.failed + ' failed)' : '');
 
             badge.append(rect, text, title);
             group.appendChild(badge);
@@ -1623,6 +1700,18 @@
                 if (action === 'run-now') {
                     runsCache = null;
                     summaryCache.clear();
+
+                    if (Array.isArray(data.run_traces) && data.run_traces.length > 0) {
+                        runTraces.clear();
+                        data.run_traces.forEach((trace) => runTraces.set(trace.edge_id, trace));
+                        traceView = 'run';
+                        renderTraceSwitch();
+                        renderEdges();
+
+                        if (panel.kind === 'edge' || panel.kind === 'node') {
+                            renderPanel();
+                        }
+                    }
 
                     if (data.run && data.run.url && panel.kind === 'activity') {
                         renderPanel();
@@ -2138,6 +2227,7 @@
             if (selection.edge !== null) {
                 state.edges.delete(selection.edge);
                 traces.delete(selection.edge);
+                runTraces.delete(selection.edge);
                 selection.edge = null;
             }
 
@@ -2147,6 +2237,7 @@
                     if (edge.from === id || edge.to === id) {
                         state.edges.delete(edgeId);
                         traces.delete(edgeId);
+                        runTraces.delete(edgeId);
                     }
                 });
             });
@@ -3054,7 +3145,7 @@
         }
 
         if (node.type === 'destination') {
-            html += routeStatus(node);
+            html += destinationTraceSummary(node) + routeStatus(node);
         }
 
         return html;
@@ -3917,17 +4008,96 @@
         return { loading: true };
     }
 
-    function traceItem(item, index) {
-        const stopped = item.status === 'stopped';
+    /* How one traced item ended on a connection, as a chip label and tone. */
+    function traceItemStatus(status, live) {
+        switch (status) {
+            case 'stopped':
+                return { label: 'Stopped here', tone: 'skipped' };
+            case 'failed':
+                return { label: 'Failed', tone: 'failed' };
+            case 'scheduled':
+                return { label: 'Waiting to send', tone: 'pending' };
+            case 'delivered':
+                return { label: live ? 'Sent' : 'Would publish', tone: 'delivered' };
+            default:
+                return { label: 'Passed', tone: 'passed' };
+        }
+    }
+
+    function traceItem(item, index, live) {
         const title = item.title || item.payload && item.payload.title || 'Item ' + (index + 1);
+        const status = traceItemStatus(item.status, live);
 
         return (
             '<li class="flex flex-col gap-1 rounded-md border border-line bg-paper px-3 py-2 text-xs">' +
-            '<div class="flex items-start justify-between gap-2"><span class="min-w-0 truncate font-medium text-ink">' + esc(title) + '</span>' + statusChip(stopped ? 'Stopped here' : item.status === 'delivered' ? 'Would publish' : 'Passed', stopped ? 'skipped' : 'passed') + '</div>' +
-            (item.reason ? '<p class="text-muted">' + esc(item.reason) + '</p>' : '') +
+            '<div class="flex items-start justify-between gap-2"><span class="min-w-0 truncate font-medium text-ink">' + esc(title) + '</span>' + statusChip(status.label, status.tone) + '</div>' +
+            (item.reason ? '<p class="' + (item.status === 'failed' ? 'text-state-fail' : 'text-muted') + '">' + esc(item.reason) + '</p>' : '') +
             '<details class="group"><summary class="cursor-pointer select-none text-[0.6875rem] text-accent underline-offset-2 hover:underline">Payload</summary>' + jsonBlock(item.payload) + '</details>' +
             '</li>'
         );
+    }
+
+    /*
+     * Delivered, waiting, skipped and failed counts at a destination. Zero
+     * counts other than delivered are left out so a clean run stays quiet.
+     */
+    function outcomeChips(outcomes, live) {
+        if (!outcomes) {
+            return '';
+        }
+
+        const cells = [
+            ['delivered', live ? 'Delivered' : 'Would publish', 'ink', true],
+            ['scheduled', 'Waiting', 'state-warn', false],
+            ['skipped', 'Skipped', 'ink', true],
+            ['failed', 'Failed', 'state-fail', false],
+        ].filter(([key, , , always]) => always || Number(outcomes[key]) > 0);
+
+        const columns = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }[cells.length];
+
+        return '<div class="grid ' + columns + ' gap-2">' + cells.map(([key, label, tone]) =>
+            '<div class="flex flex-col rounded-md border border-line bg-paper px-2.5 py-2" data-outcome="' + key + '"><span class="' + KICKER_CLASS + ' text-muted">' + label + '</span><span class="font-mono text-base text-' + tone + '">' + (Number(outcomes[key]) || 0) + '</span></div>',
+        ).join('') + '</div>';
+    }
+
+    /*
+     * What the latest run (or test) did at this destination, summed over
+     * every connection into it, with a link to the run.
+     */
+    function destinationTraceSummary(node) {
+        const totals = { delivered: 0, scheduled: 0, skipped: 0, failed: 0 };
+        let runId = null;
+        let found = false;
+
+        activeTraces().forEach((trace) => {
+            if (trace.to_node_id !== node.id || !trace.outcomes) {
+                return;
+            }
+
+            found = true;
+            runId = trace.run_id;
+            Object.keys(totals).forEach((key) => {
+                totals[key] += Number(trace.outcomes[key]) || 0;
+            });
+        });
+
+        if (!found) {
+            return '';
+        }
+
+        const live = traceView === 'run';
+        const links = [];
+
+        /* The delivery history per route is listed just below, under the routes. */
+        if (live && runUrl(runId)) {
+            links.push('<a class="' + LINK_CLASS + '" href="' + esc(runUrl(runId)) + '">Open run #' + esc(runId) + '</a>');
+        }
+
+        return '<section class="flex flex-col gap-2" data-destination-trace><p class="' + LABEL_CLASS + '">' + traceViewLabel() + ' here</p>' +
+            outcomeChips(totals, live) +
+            '<p class="' + HINT_CLASS + '">Select a connection into this destination to see each item and why it was skipped or failed.</p>' +
+            (links.length > 0 ? '<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">' + links.join('') + '</div>' : '') +
+            '</section>';
     }
 
     function renderEdgePanel() {
@@ -3939,7 +4109,8 @@
 
         const from = state.nodes.get(edge.from);
         const to = state.nodes.get(edge.to);
-        const summary = traces.get(edge.id) || null;
+        const summary = activeTraces().get(edge.id) || null;
+        const live = traceView === 'run';
         const onRoute = completeEdgeKeys().has(edge.from + '>' + edge.to);
         let body =
             '<div class="flex items-center gap-2 text-sm text-ink">' +
@@ -3949,21 +4120,27 @@
         if (!onRoute && routes.length > 0) {
             body += emptyNote('This connection is not part of a complete source-to-destination route yet, so no content flows along it.');
         } else if (!summary) {
-            body += '<section class="flex flex-col gap-2"><p class="' + LABEL_CLASS + '">Latest test</p>' +
+            body += '<section class="flex flex-col gap-2"><p class="' + LABEL_CLASS + '">' + traceViewLabel() + '</p>' +
                 emptyNote(routes.length === 0
                     ? (issues.some((issue) => issue.level === 'error')
                         ? 'This pipeline has errors, so no route is live yet. Fix the issues, save, then run a test to see what flows here.'
                         : 'Connect a source to a destination and save, then run a test to see what flows here.')
-                    : 'No test has been run since this connection was saved.') + '</section>';
+                    : live
+                        ? 'No live run has crossed this connection since it was saved.'
+                        : 'No test has been run since this connection was saved.') + '</section>';
         } else {
             const detail = summary.status === 'flowed' || summary.status === 'failed' ? traceDetail(edge.id, summary) : null;
+            const runLink = live && runUrl(summary.run_id)
+                ? '<a class="' + LINK_CLASS + ' font-mono text-[0.6875rem]" href="' + esc(runUrl(summary.run_id)) + '">Run #' + esc(summary.run_id) + '</a>'
+                : '<span>Run #' + esc(summary.run_id) + '</span>';
             body +=
-                '<section class="flex flex-col gap-2"><div class="flex items-center justify-between gap-2"><p class="' + LABEL_CLASS + '">Latest test</p>' + statusChip(summary.status_label, summary.status) + '</div>' +
-                '<p class="font-mono text-[0.6875rem] text-muted">Run #' + esc(summary.run_id) + ' · ' + esc(formatTime(summary.recorded_at)) + '</p>' +
+                '<section class="flex flex-col gap-2"><div class="flex items-center justify-between gap-2"><p class="' + LABEL_CLASS + '">' + traceViewLabel() + '</p>' + statusChip(summary.status_label, summary.status) + '</div>' +
+                '<p class="flex flex-wrap items-center gap-x-1 font-mono text-[0.6875rem] text-muted">' + runLink + '<span aria-hidden="true">·</span><span>' + esc(formatTime(summary.recorded_at)) + '</span></p>' +
                 '<div class="grid grid-cols-2 gap-2">' +
                 '<div class="flex flex-col rounded-md border border-line bg-paper px-3 py-2"><span class="' + KICKER_CLASS + ' text-muted">Arrived</span><span class="font-mono text-base text-ink">' + summary.items_in + '</span></div>' +
                 '<div class="flex flex-col rounded-md border border-line bg-paper px-3 py-2"><span class="' + KICKER_CLASS + ' text-muted">Passed on</span><span class="font-mono text-base text-ink">' + summary.items_out + '</span></div>' +
                 '</div>' +
+                outcomeChips(summary.outcomes, live) +
                 (summary.summary ? '<p class="' + (summary.status === 'failed' ? 'text-xs text-state-fail' : HINT_CLASS) + '">' + esc(summary.summary) + '</p>' : '') +
                 '</section>';
 
@@ -3977,7 +4154,7 @@
                 } else if (!detail.trace || !Array.isArray(detail.trace.items) || detail.trace.items.length === 0) {
                     body += emptyNote('No item payloads were kept for this edge.');
                 } else {
-                    body += '<ul class="flex flex-col gap-1.5">' + detail.trace.items.map(traceItem).join('') + '</ul>';
+                    body += '<ul class="flex flex-col gap-1.5">' + detail.trace.items.map((item, index) => traceItem(item, index, live)).join('') + '</ul>';
 
                     if (detail.trace.items_in > detail.trace.items.length) {
                         body += '<p class="' + HINT_CLASS + '">Showing the first ' + detail.trace.items.length + ' of ' + detail.trace.items_in + ' items.</p>';
@@ -4131,6 +4308,8 @@
                 traces.clear();
                 data.traces.forEach((trace) => traces.set(trace.edge_id, trace));
                 traceCache.clear();
+                traceView = 'test';
+                renderTraceSwitch();
                 renderEdges();
             }
 
@@ -5513,6 +5692,14 @@
     }
 
     root.addEventListener('click', (event) => {
+        const view = event.target.closest('[data-trace-view]');
+
+        if (view) {
+            setTraceView(view.getAttribute('data-trace-view'));
+
+            return;
+        }
+
         const add = event.target.closest('[data-palette-add]');
 
         if (add) {
@@ -5594,6 +5781,7 @@
 
     renderNodes();
     renderEdges();
+    renderTraceSwitch();
     renderIssues();
     renderHistoryButtons();
     renderHeaderToggles();

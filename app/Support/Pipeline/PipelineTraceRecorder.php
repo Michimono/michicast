@@ -2,6 +2,7 @@
 
 namespace App\Support\Pipeline;
 
+use App\Enums\DeliveryStatus;
 use App\Enums\PipelineNodeType;
 use App\Enums\PipelineTraceStatus;
 use App\Enums\RunStatus;
@@ -20,9 +21,16 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * Turns a finished dry run into one trace per connection of the graph: which
+ * Turns a finished run into one trace per connection of the graph: which
  * items entered the edge, and whether each one went on past the node it
  * leads to.
+ *
+ * A test (dry run) reads the outcome of each item from the run's dry report.
+ * A live run (#263) reads it from what the run recorded: its delivery rows
+ * (delivered, waiting to send, failed, skipped) and its run skips (already
+ * delivered and similar). The two kinds are stored apart (is_live) and each
+ * keeps its own newest few, so frequent scheduled runs never push the latest
+ * test off the canvas.
  *
  * The runner works per route with the path's filters already ANDed, so a
  * route's dry report only says whether an item would publish. To show where
@@ -33,7 +41,7 @@ use Throwable;
  * which is the node it protects.
  *
  * Samples are bounded and redacted before they are stored. Only the traces of
- * the newest few dry runs are kept per project.
+ * the newest few tests and the newest few live runs are kept per project.
  */
 class PipelineTraceRecorder
 {
@@ -42,6 +50,21 @@ class PipelineTraceRecorder
     public const MAX_TEXT_LENGTH = 1500;
 
     public const RUNS_TO_KEEP = 3;
+
+    /**
+     * Which item outcome wins when two routes carry the same item over one
+     * connection (fan-out behind a filter, fan-in into a destination).
+     */
+    private const STATUS_RANK = [
+        'stopped' => 0,
+        'failed' => 1,
+        'passed' => 2,
+        'scheduled' => 3,
+        'delivered' => 4,
+    ];
+
+    /** Whether the run being traced published for real. */
+    private bool $live = false;
 
     public function __construct(
         private BroadcastFilterEvaluator $filters,
@@ -57,22 +80,26 @@ class PipelineTraceRecorder
      */
     public function record(Project $project, PipelineGraph $graph, PipelineCompilation $compilation, ProjectRun $run): array
     {
+        $this->live = ! $run->is_dry;
         $traces = $this->build($graph, $compilation, $run);
+        $live = $this->live;
         $now = now();
 
-        DB::transaction(function () use ($project, $run, $traces, $now): void {
+        DB::transaction(function () use ($project, $run, $traces, $now, $live): void {
             PipelineEdgeTrace::query()->where('project_run_id', $run->getKey())->delete();
 
             if ($traces !== []) {
                 PipelineEdgeTrace::query()->insert(array_map(fn (array $trace): array => [
                     'project_id' => $project->getKey(),
                     'project_run_id' => $run->getKey(),
+                    'is_live' => $live,
                     'edge_id' => $trace['edge_id'],
                     'from_node_id' => $trace['from_node_id'],
                     'to_node_id' => $trace['to_node_id'],
                     'status' => $trace['status']->value,
                     'items_in' => $trace['items_in'],
                     'items_out' => $trace['items_out'],
+                    'outcomes' => $trace['outcomes'] === null ? null : json_encode($trace['outcomes']),
                     'summary' => $trace['summary'],
                     'items' => json_encode($trace['items'], JSON_UNESCAPED_UNICODE),
                     'created_at' => $now,
@@ -80,7 +107,7 @@ class PipelineTraceRecorder
                 ], $traces));
             }
 
-            $this->prune($project);
+            $this->prune($project, $live);
         });
 
         return PipelineEdgeTrace::query()
@@ -91,14 +118,16 @@ class PipelineTraceRecorder
     }
 
     /**
-     * The traces of the newest dry run that has any, keyed by edge id.
+     * The traces of the newest test, or with $live the newest live run, that
+     * has any, keyed by edge id.
      *
      * @return array<string, PipelineEdgeTrace>
      */
-    public function latest(Project $project): array
+    public function latest(Project $project, bool $live = false): array
     {
         $runId = PipelineEdgeTrace::query()
             ->where('project_id', $project->getKey())
+            ->where('is_live', $live)
             ->max('project_run_id');
 
         if ($runId === null) {
@@ -107,6 +136,7 @@ class PipelineTraceRecorder
 
         return PipelineEdgeTrace::query()
             ->where('project_id', $project->getKey())
+            ->where('is_live', $live)
             ->where('project_run_id', $runId)
             ->get()
             ->keyBy('edge_id')
@@ -121,12 +151,14 @@ class PipelineTraceRecorder
         $payload = [
             'edge_id' => $trace->edge_id,
             'run_id' => $trace->project_run_id,
+            'live' => $trace->is_live,
             'from_node_id' => $trace->from_node_id,
             'to_node_id' => $trace->to_node_id,
             'status' => $trace->status->value,
             'status_label' => $trace->status->label(),
             'items_in' => $trace->items_in,
             'items_out' => $trace->items_out,
+            'outcomes' => $trace->outcomes,
             'summary' => $trace->summary,
             'recorded_at' => $trace->created_at?->toIso8601String(),
         ];
@@ -140,7 +172,7 @@ class PipelineTraceRecorder
     }
 
     /**
-     * @return list<array{edge_id: string, from_node_id: string, to_node_id: string, status: PipelineTraceStatus, items_in: int, items_out: int, summary: string|null, items: list<array<string, mixed>>}>
+     * @return list<array{edge_id: string, from_node_id: string, to_node_id: string, status: PipelineTraceStatus, items_in: int, items_out: int, outcomes: array<string, int>|null, summary: string|null, items: list<array<string, mixed>>}>
      */
     private function build(PipelineGraph $graph, PipelineCompilation $compilation, ProjectRun $run): array
     {
@@ -171,7 +203,7 @@ class PipelineTraceRecorder
             }
         }
 
-        /** @var array<string, array{from: string, to: string, status: PipelineTraceStatus|null, items_in: int, items_out: int, summary: string|null, items: array<string, array<string, mixed>>}> $traces */
+        /** @var array<string, array{from: string, to: string, status: PipelineTraceStatus|null, items_in: int, items_out: int, outcomes: array<string, int>|null, summary: string|null, items: array<string, array<string, mixed>>}> $traces */
         $traces = [];
 
         $touch = function (string $from, string $to) use (&$traces): void {
@@ -181,6 +213,7 @@ class PipelineTraceRecorder
                 'status' => null,
                 'items_in' => 0,
                 'items_out' => 0,
+                'outcomes' => null,
                 'summary' => null,
                 'items' => [],
             ];
@@ -197,7 +230,9 @@ class PipelineTraceRecorder
 
                     if ($trace['status'] === null) {
                         $trace['status'] = PipelineTraceStatus::Skipped;
-                        $trace['summary'] = 'This route was not part of the test. It is disabled, paused, or was saved after the test ran.';
+                        $trace['summary'] = $this->live
+                            ? 'This route was not part of the run. It is disabled, paused, reads another source, or was saved after the run.'
+                            : 'This route was not part of the test. It is disabled, paused, or was saved after the test ran.';
                     }
 
                     unset($trace);
@@ -205,6 +240,11 @@ class PipelineTraceRecorder
 
                 continue;
             }
+
+            // Whatever the route did before it failed (a run can run out of quota
+            // after sending some items) is shown first; the connections nothing
+            // crossed then carry the failure.
+            $this->walk($route, $broadcastRun, $nodesById, $touch, $traces);
 
             if (in_array($broadcastRun->status, [RunStatus::Failed, RunStatus::QuotaExceeded], true)) {
                 $summary = $this->text($broadcastRun->error_detail) ?? $broadcastRun->status->label();
@@ -220,11 +260,7 @@ class PipelineTraceRecorder
 
                     unset($trace);
                 }
-
-                continue;
             }
-
-            $this->walk($route, $broadcastRun, $nodesById, $touch, $traces);
         }
 
         $result = [];
@@ -243,6 +279,7 @@ class PipelineTraceRecorder
                 'status' => $trace['status'] ?? PipelineTraceStatus::Empty,
                 'items_in' => $trace['items_in'],
                 'items_out' => $trace['items_out'],
+                'outcomes' => $trace['outcomes'],
                 'summary' => $trace['summary'],
                 'items' => array_slice($items, 0, self::MAX_ITEMS_PER_EDGE),
             ];
@@ -256,24 +293,13 @@ class PipelineTraceRecorder
      *
      * @param  array<string, PipelineNode>  $nodesById
      * @param  callable(string, string): void  $touch
-     * @param  array<string, array{from: string, to: string, status: PipelineTraceStatus|null, items_in: int, items_out: int, summary: string|null, items: array<string, array<string, mixed>>}>  $traces
+     * @param  array<string, array{from: string, to: string, status: PipelineTraceStatus|null, items_in: int, items_out: int, outcomes: array<string, int>|null, summary: string|null, items: array<string, array<string, mixed>>}>  $traces
      */
     private function walk(CompiledRoute $route, BroadcastRun $broadcastRun, array $nodesById, callable $touch, array &$traces): void
     {
         $broadcast = $broadcastRun->broadcast;
-        $report = $broadcastRun->dry_report ?? [];
-        $ids = [];
-        $outcomes = [];
-
-        foreach ($report as $entry) {
-            if (! isset($entry['content_item_id'])) {
-                continue;
-            }
-
-            $id = (int) $entry['content_item_id'];
-            $ids[] = $id;
-            $outcomes[$id] = $entry;
-        }
+        $outcomes = $this->live ? $this->liveOutcomes($broadcastRun) : $this->dryOutcomes($broadcastRun);
+        $ids = array_keys($outcomes);
 
         $items = $ids === []
             ? collect()
@@ -326,13 +352,14 @@ class PipelineTraceRecorder
                         break;
 
                     case PipelineNodeType::Destination:
-                        $outcome = $outcomes[(int) $item->getKey()] ?? [];
+                        $outcome = $outcomes[(int) $item->getKey()] ?? ['status' => 'stopped', 'reason' => null];
+                        $status = $outcome['status'];
+                        $reason = $outcome['reason'];
 
-                        if (($outcome['outcome'] ?? null) === 'publish') {
-                            $status = 'delivered';
-                        } else {
-                            $status = 'stopped';
-                            $reason = $this->text($outcome['skip_reason'] ?? null) ?? 'The route would not publish this item.';
+                        if ($status === 'stopped' || $status === 'failed') {
+                            $reason ??= $this->live
+                                ? 'The run did not send this item.'
+                                : 'The route would not publish this item.';
                         }
                         break;
 
@@ -342,10 +369,10 @@ class PipelineTraceRecorder
 
                 // A connection shared by two routes (fan-out behind a filter, fan-in
                 // into a destination) sees the same item once per route; keep one
-                // entry per item and let a pass win over a stop.
+                // entry per item and let the furthest outcome win (see STATUS_RANK).
                 $key = (string) $item->getKey();
 
-                if (! isset($trace['items'][$key]) || ($trace['items'][$key]['status'] === 'stopped' && $status !== 'stopped')) {
+                if (! isset($trace['items'][$key]) || self::STATUS_RANK[$status] > self::STATUS_RANK[$trace['items'][$key]['status']]) {
                     $trace['items'][$key] = [
                         'content_item_id' => (int) $item->getKey(),
                         'title' => $this->text($item->title) ?? $this->text($item->canonical_url) ?? 'Untitled item',
@@ -356,7 +383,7 @@ class PipelineTraceRecorder
                     ];
                 }
 
-                if ($status !== 'stopped') {
+                if ($status !== 'stopped' && $status !== 'failed') {
                     $next[] = ['item' => $item, 'payload' => $payloadAfter];
                 }
             }
@@ -364,22 +391,108 @@ class PipelineTraceRecorder
             $trace['items_in'] = count($trace['items']);
             $trace['items_out'] = count(array_filter(
                 $trace['items'],
-                static fn (array $entry): bool => $entry['status'] !== 'stopped',
+                static fn (array $entry): bool => $entry['status'] !== 'stopped' && $entry['status'] !== 'failed',
             ));
+
+            if ($target->type === PipelineNodeType::Destination) {
+                $trace['outcomes'] = $this->countOutcomes($trace['items']);
+            }
 
             if ($trace['items_in'] > 0) {
                 $trace['status'] = PipelineTraceStatus::Flowed;
                 $trace['summary'] = null;
             } elseif ($trace['status'] === null || $trace['status'] === PipelineTraceStatus::Skipped) {
                 $trace['status'] = PipelineTraceStatus::Empty;
+                $during = $this->live ? 'during the run' : 'during the test';
                 $trace['summary'] = $index === 0
-                    ? 'The source returned nothing during the test.'
-                    : 'Nothing passed the previous node during the test.';
+                    ? 'The source returned nothing '.$during.'.'
+                    : 'Nothing passed the previous node '.$during.'.';
             }
 
             unset($trace);
             $current = $next;
         }
+    }
+
+    /**
+     * What a test said would happen to each item, in report order.
+     *
+     * @return array<int, array{status: string, reason: string|null}>
+     */
+    private function dryOutcomes(BroadcastRun $broadcastRun): array
+    {
+        $outcomes = [];
+
+        foreach ($broadcastRun->dry_report ?? [] as $entry) {
+            if (! isset($entry['content_item_id'])) {
+                continue;
+            }
+
+            $outcomes[(int) $entry['content_item_id']] = ($entry['outcome'] ?? null) === 'publish'
+                ? ['status' => 'delivered', 'reason' => null]
+                : ['status' => 'stopped', 'reason' => $this->text($entry['skip_reason'] ?? null)];
+        }
+
+        return $outcomes;
+    }
+
+    /**
+     * What a live run did with each item, from the rows it wrote: its delivery
+     * rows first (a delivery outranks a run skip for the same item, such as a
+     * retry earlier in the run), then the skips that never became a delivery.
+     *
+     * @return array<int, array{status: string, reason: string|null}>
+     */
+    private function liveOutcomes(BroadcastRun $broadcastRun): array
+    {
+        $outcomes = [];
+
+        $deliveries = $broadcastRun->deliveries()
+            ->orderBy('id')
+            ->get(['id', 'content_item_id', 'status', 'error_detail']);
+
+        foreach ($deliveries as $delivery) {
+            $outcomes[(int) $delivery->content_item_id] = match ($delivery->status) {
+                DeliveryStatus::Delivered => ['status' => 'delivered', 'reason' => null],
+                DeliveryStatus::Pending => ['status' => 'scheduled', 'reason' => 'Waiting to send. The destination paces its messages.'],
+                DeliveryStatus::Failed => ['status' => 'failed', 'reason' => $this->text($delivery->error_detail) ?? 'Sending failed.'],
+                DeliveryStatus::Skipped => ['status' => 'stopped', 'reason' => $this->text($delivery->error_detail)],
+            };
+        }
+
+        $skips = $broadcastRun->skips()
+            ->orderBy('id')
+            ->get(['id', 'content_item_id', 'reason']);
+
+        foreach ($skips as $skip) {
+            $outcomes[(int) $skip->content_item_id] ??= ['status' => 'stopped', 'reason' => $this->text($skip->reason)];
+        }
+
+        return $outcomes;
+    }
+
+    /**
+     * Delivered, waiting, skipped and failed counts on a connection into a
+     * destination, over every item that reached it (not just the sample).
+     *
+     * @param  array<string, array<string, mixed>>  $items
+     * @return array{delivered: int, scheduled: int, skipped: int, failed: int}
+     */
+    private function countOutcomes(array $items): array
+    {
+        $counts = ['delivered' => 0, 'scheduled' => 0, 'skipped' => 0, 'failed' => 0];
+
+        foreach ($items as $entry) {
+            $key = match ($entry['status']) {
+                'delivered' => 'delivered',
+                'scheduled' => 'scheduled',
+                'failed' => 'failed',
+                default => 'skipped',
+            };
+            $counts[$key]++;
+        }
+
+        return $counts;
     }
 
     /**
@@ -464,10 +577,11 @@ class PipelineTraceRecorder
         return $value;
     }
 
-    private function prune(Project $project): void
+    private function prune(Project $project, bool $live): void
     {
         $keep = PipelineEdgeTrace::query()
             ->where('project_id', $project->getKey())
+            ->where('is_live', $live)
             ->select('project_run_id')
             ->distinct()
             ->orderByDesc('project_run_id')
@@ -477,6 +591,7 @@ class PipelineTraceRecorder
 
         PipelineEdgeTrace::query()
             ->where('project_id', $project->getKey())
+            ->where('is_live', $live)
             ->whereNotIn('project_run_id', $keep)
             ->delete();
     }

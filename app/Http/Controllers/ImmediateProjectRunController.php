@@ -5,9 +5,11 @@ namespace App\Http\Controllers;
 use App\Enums\RunStatus;
 use App\Jobs\RunProject;
 use App\Models\Organization;
+use App\Models\PipelineEdgeTrace;
 use App\Models\Project;
 use App\Models\ProjectRun;
 use App\Support\Pipeline\PipelineEditorPayload;
+use App\Support\Pipeline\PipelineTraceRecorder;
 use App\Support\ProjectRunner;
 use App\Support\SecretRedactor;
 use Illuminate\Http\JsonResponse;
@@ -22,6 +24,7 @@ class ImmediateProjectRunController extends Controller
         private ProjectRunner $runner,
         private SecretRedactor $secrets,
         private PipelineEditorPayload $payload,
+        private PipelineTraceRecorder $traces,
     ) {}
 
     public function store(Request $request, Organization $organization, Project $project): RedirectResponse|JsonResponse
@@ -106,6 +109,12 @@ class ImmediateProjectRunController extends Controller
                     'url' => route('broadcast-runs.show', [$project, $run]),
                 ],
                 'project' => $this->payload->project($project->refresh()),
+                // What the run carried across each connection, so the canvas
+                // can show it without a reload. Null when nothing ran here yet.
+                'run_traces' => $run === null || ! $project->isVisual() ? null : array_values(array_map(
+                    fn (PipelineEdgeTrace $trace): array => $this->traces->toArray($trace, withItems: false),
+                    $this->traces->latest($project, live: true),
+                )),
             ], $error === null ? 200 : $status);
         }
 
