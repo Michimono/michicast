@@ -24,6 +24,7 @@ use App\Support\Mapping\ContentMapper;
 use App\Support\Pipeline\PipelineGraph;
 use App\Support\Pipeline\PipelineGraphCompiler;
 use App\Support\Pipeline\PipelineRouteSynchronizer;
+use App\Support\Pipeline\PipelineTraceRecorder;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -94,6 +95,7 @@ class ExecutingProjectRunner implements ProjectRunner
         private ScheduledDeliveryQueue $scheduledDeliveries,
         private PipelineGraphCompiler $compiler,
         private PipelineRouteSynchronizer $routes,
+        private PipelineTraceRecorder $traces,
     ) {}
 
     /**
@@ -394,7 +396,35 @@ class ExecutingProjectRunner implements ProjectRunner
         $projectRun->finished_at = now();
         $projectRun->save();
 
+        if (! $this->dry) {
+            $this->recordLiveTraces($project, $projectRun);
+        }
+
         return $projectRun;
+    }
+
+    /**
+     * Keep what a live run carried across each connection of a visual
+     * broadcast, so the canvas can show the latest run next to the latest
+     * test (#263). A test records its own traces from its controller.
+     *
+     * Best effort: the run has already published, so a trace that cannot be
+     * built is reported and the run still counts as done. A run that reached
+     * no route (the organization was disabled before the first one) keeps
+     * the previous run's traces instead of replacing them with nothing.
+     */
+    private function recordLiveTraces(Project $project, ProjectRun $projectRun): void
+    {
+        if (! $project->isVisual() || ! $projectRun->broadcastRuns()->exists()) {
+            return;
+        }
+
+        try {
+            $graph = $project->pipelineGraph();
+            $this->traces->record($project, $graph, $this->compiler->compile($graph, $project), $projectRun);
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     /**

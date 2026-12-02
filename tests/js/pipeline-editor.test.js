@@ -382,3 +382,83 @@ test('validation warnings show on the issues control and on the node they belong
 
     expect(document.querySelector('[data-inspector]').textContent).toContain('This filter keeps every item.');
 });
+
+test('the connections show the latest live run and can switch back to the latest test', async () => {
+    const trace = (overrides) => ({
+        edge_id: 'edge-1',
+        from_node_id: 'source-1',
+        to_node_id: 'dest-1',
+        status: 'flowed',
+        status_label: 'Items flowed',
+        items_in: 3,
+        items_out: 1,
+        summary: null,
+        recorded_at: '2026-03-15T10:00:00+00:00',
+        ...overrides,
+    });
+
+    // jsdom has no layout; give the connection a midpoint so its badge renders.
+    const proto = window.SVGElement.prototype;
+    proto.getTotalLength = () => 100;
+    proto.getPointAtLength = () => ({ x: 200, y: 40 });
+
+    const editorPayload = payload({
+        urls: { update: '/pipelines/1', run: '/pipelines/1/runs/__RUN__' },
+        traces: [trace({ run_id: 4, live: false, items_out: 2, outcomes: { delivered: 2, scheduled: 0, skipped: 1, failed: 0 } })],
+        run_traces: [trace({ run_id: 5, live: true, outcomes: { delivered: 1, scheduled: 0, skipped: 1, failed: 1 } })],
+        graph: {
+            version: 1,
+            viewport: { x: 40, y: 24, zoom: 1 },
+            nodes: [
+                { id: 'source-1', type: 'source', x: 0, y: 0, config: { source_id: 7 } },
+                { id: 'dest-1', type: 'destination', x: 400, y: 0, config: { destination_id: 9 } },
+            ],
+            edges: [{ id: 'edge-1', from: 'source-1', to: 'dest-1' }],
+        },
+    });
+    editorPayload.catalog.destination_types[0].fields = [];
+
+    await boot(editorPayload);
+
+    const runButton = document.querySelector('[data-trace-view="run"]');
+    const testButton = document.querySelector('[data-trace-view="test"]');
+
+    expect(runButton.getAttribute('aria-pressed')).toBe('true');
+    expect(testButton.getAttribute('aria-pressed')).toBe('false');
+
+    const badge = document.querySelector('.pipeline-edge-badge');
+    expect(badge.classList.contains('is-failed')).toBe(true);
+    expect(badge.querySelector('title').textContent).toContain('in the latest run');
+    expect(badge.querySelector('text').textContent).toBe('1');
+
+    selectNode('dest-1');
+    document.querySelector('[data-panel-tab="configure"]').click();
+
+    const summary = document.querySelector('[data-destination-trace]');
+    expect(summary.textContent).toContain('Latest run here');
+    expect(summary.querySelector('[data-outcome="delivered"]').textContent).toContain('1');
+    expect(summary.querySelector('[data-outcome="failed"]').textContent).toContain('1');
+    expect(summary.querySelector('a').getAttribute('href')).toBe('/pipelines/1/runs/5');
+
+    testButton.click();
+
+    // The switch re-renders, so look its buttons up again.
+    expect(document.querySelector('[data-trace-view="test"]').getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[data-trace-view="run"]').getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector('.pipeline-edge-badge text').textContent).toBe('2');
+    expect(document.querySelector('.pipeline-edge-badge').classList.contains('is-failed')).toBe(false);
+
+    const testSummary = document.querySelector('[data-destination-trace]');
+    expect(testSummary.textContent).toContain('Latest test here');
+    expect(testSummary.textContent).toContain('Would publish');
+    expect(testSummary.querySelector('[data-outcome="failed"]')).toBeNull();
+
+    delete proto.getTotalLength;
+    delete proto.getPointAtLength;
+});
+
+test('the trace switch stays hidden until something has run', async () => {
+    await boot(payload());
+
+    expect(document.querySelector('[data-trace-switch]').hidden).toBe(true);
+});

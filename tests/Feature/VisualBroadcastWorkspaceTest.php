@@ -13,6 +13,7 @@ use App\Models\ProjectRun;
 use App\Models\Source;
 use App\Models\User;
 use App\Support\DestinationProviderRegistry;
+use App\Support\Pipeline\PipelineTraceRecorder;
 use App\Support\RecordingDestinationProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -229,6 +230,118 @@ class VisualBroadcastWorkspaceTest extends TestCase
             ->assertJsonPath('run.status', 'completed');
 
         $this->assertFalse(ProjectRun::query()->where('project_id', $project->getKey())->sole()->is_dry);
+    }
+
+    public function test_a_live_run_records_what_reached_each_connection(): void
+    {
+        $this->travelTo(Carbon::parse('2026-03-15 10:00:00', 'UTC'));
+
+        [$user, $organization, $project] = $this->visualProject(active: true);
+        [$source, $destination] = $this->wiredSourceAndDestination($project);
+        $source->update(['config' => [
+            'feed_url' => 'https://example.com/feed.xml',
+            'items' => [
+                [
+                    'external_id' => 'keep-1',
+                    'title' => 'Pokemon drop',
+                    'body' => 'A keepable item.',
+                    'canonical_url' => 'https://example.com/posts/keep-1',
+                    'published_at' => '2026-03-15 09:00:00',
+                ],
+                [
+                    'external_id' => 'drop-1',
+                    'title' => 'Weather report',
+                    'body' => 'Not for this channel.',
+                    'canonical_url' => 'https://example.com/posts/drop-1',
+                    'published_at' => '2026-03-15 09:10:00',
+                ],
+            ],
+        ]]);
+        $broken = Destination::factory()->create([
+            'project_id' => $project->getKey(),
+            'name' => 'Broken channel',
+            'config' => ['channel' => 'broken', 'outcome' => 'permanent_failure'],
+        ]);
+        $this->recordingDestination();
+
+        $this->actingAs($user)->patchJson(route('pipelines.update', [$organization, $project]), [
+            'graph' => [
+                'nodes' => [
+                    ['id' => 'src', 'type' => 'source', 'x' => 0, 'y' => 0, 'config' => ['source_id' => $source->getKey()]],
+                    ['id' => 'pokemon', 'type' => 'filter', 'x' => 300, 'y' => 0, 'config' => [
+                        'rules' => [['type' => 'contains', 'field' => 'title', 'value' => 'Pokemon']],
+                    ]],
+                    ['id' => 'dst', 'type' => 'destination', 'x' => 600, 'y' => 0, 'config' => ['destination_id' => $destination->getKey()]],
+                    ['id' => 'bad', 'type' => 'destination', 'x' => 600, 'y' => 200, 'config' => ['destination_id' => $broken->getKey()]],
+                ],
+                'edges' => [
+                    ['id' => 'e1', 'from' => 'src', 'to' => 'pokemon'],
+                    ['id' => 'e2', 'from' => 'pokemon', 'to' => 'dst'],
+                    ['id' => 'e3', 'from' => 'src', 'to' => 'bad'],
+                ],
+            ],
+        ])->assertOk();
+
+        Broadcast::query()->where('project_id', $project->getKey())->update([
+            'created_at' => Carbon::parse('2026-03-01 00:00:00', 'UTC'),
+        ]);
+
+        // A test first: its traces must survive the live runs that follow.
+        $this->actingAs($user)
+            ->postJson(route('broadcast-dry-runs.store', [$organization, $project]))
+            ->assertOk();
+
+        $response = $this->actingAs($user)
+            ->postJson(route('immediate-broadcast-runs.store', [$organization, $project]))
+            ->assertOk()
+            ->assertJsonCount(3, 'run_traces');
+
+        $live = collect($response->json('run_traces'))->keyBy('edge_id');
+
+        $this->assertTrue($live['e1']['live']);
+        $this->assertSame(2, $live['e1']['items_in']);
+        $this->assertSame(1, $live['e1']['items_out']);
+        $this->assertEquals(['delivered' => 1, 'scheduled' => 0, 'skipped' => 0, 'failed' => 0], $live['e2']['outcomes']);
+        $this->assertSame(2, $live['e3']['outcomes']['failed']);
+        $this->assertSame(0, $live['e3']['outcomes']['delivered']);
+
+        $runId = $live['e2']['run_id'];
+
+        $this->actingAs($user)
+            ->getJson(route('pipeline-edge-traces.show', [$organization, $project, 'e2']).'?run='.$runId)
+            ->assertOk()
+            ->assertJsonPath('trace.live', true)
+            ->assertJsonPath('trace.items.0.title', 'Pokemon drop')
+            ->assertJsonPath('trace.items.0.status', 'delivered');
+
+        $failed = $this->actingAs($user)
+            ->getJson(route('pipeline-edge-traces.show', [$organization, $project, 'e3']).'?run='.$runId)
+            ->assertOk()
+            ->json('trace.items');
+
+        $this->assertCount(2, $failed);
+        $this->assertSame(['failed', 'failed'], array_column($failed, 'status'));
+        $this->assertNotEmpty($failed[0]['reason']);
+
+        // The second run finds the Pokemon item already delivered and skips it.
+        $this->travel(5)->minutes();
+
+        $second = $this->actingAs($user)
+            ->postJson(route('immediate-broadcast-runs.store', [$organization, $project]))
+            ->assertOk();
+
+        $again = collect($second->json('run_traces'))->keyBy('edge_id');
+
+        $this->assertNotSame($runId, $again['e2']['run_id']);
+        $this->assertSame(1, $again['e2']['outcomes']['skipped']);
+        $this->assertSame(0, $again['e2']['outcomes']['delivered']);
+
+        $recorder = $this->app->make(PipelineTraceRecorder::class);
+        $tests = $recorder->latest($project->refresh(), live: false);
+
+        $this->assertCount(3, $tests);
+        $this->assertFalse($tests['e2']->is_live);
+        $this->assertCount(3, $recorder->latest($project, live: true));
     }
 
     public function test_a_viewer_can_read_the_workspace_but_cannot_change_it(): void

@@ -26,7 +26,7 @@ use Illuminate\Support\Facades\Gate;
  * Everything the pipeline editor needs in one JSON document: the graph, the
  * project's records to pick from, the closed vocabularies for filters and
  * transforms, the provider forms it can render in its inspector, the compiled
- * state, the latest test traces, and the endpoints it talks to.
+ * state, the latest test and live run traces, and the endpoints it talks to.
  */
 class PipelineEditorPayload
 {
@@ -62,6 +62,10 @@ class PipelineEditorPayload
                 fn (PipelineEdgeTrace $trace): array => $this->traces->toArray($trace, withItems: false),
                 $this->traces->latest($project),
             )),
+            'run_traces' => array_values(array_map(
+                fn (PipelineEdgeTrace $trace): array => $this->traces->toArray($trace, withItems: false),
+                $this->traces->latest($project, live: true),
+            )),
             'catalog' => $this->catalog(
                 $sources->pluck('type')->unique()->values()->all(),
                 $destinations->pluck('type')->unique()->values()->all(),
@@ -87,6 +91,7 @@ class PipelineEditorPayload
                 'new_destination' => route('broadcast-destinations.create', $project),
                 'project_update' => route('broadcasts.update', $project),
                 'runs' => route('broadcast-runs.index', $project),
+                'run' => route('broadcast-runs.show', [$project, '__RUN__']),
                 'edge_trace' => route('pipeline-edge-traces.show', [$project, '__EDGE__']),
                 'settings' => route('broadcasts.edit', $project),
                 'activity' => route('broadcast-runs.index', $project),
