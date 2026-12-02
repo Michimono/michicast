@@ -54,7 +54,7 @@ class ItemMediaPreviewTest extends TestCase
             ->assertJsonPath('human.media_note', '1 left off. This destination takes up to 10 images or videos per message.');
     }
 
-    public function test_the_mapping_preview_says_when_a_destination_sends_text_only(): void
+    public function test_the_mapping_preview_attaches_the_first_image_for_telegram(): void
     {
         [$user, $organization, , $broadcast] = $this->broadcastWorkspace('telegram');
 
@@ -70,9 +70,10 @@ class ItemMediaPreviewTest extends TestCase
             ])
             ->assertOk()
             ->assertJsonPath('human.text', "Launch day\n\nDoors open at nine.\n\nRead more: https://example.com/launch")
-            ->assertJsonCount(0, 'human.media')
-            ->assertJsonPath('human.media_left_off', 2)
-            ->assertJsonPath('human.media_note', 'Not attached. This destination sends text only.')
+            ->assertJsonCount(1, 'human.media')
+            ->assertJsonPath('human.media.0.url', 'https://cdn.example.com/one.jpg')
+            ->assertJsonPath('human.media_left_off', 1)
+            ->assertJsonPath('human.media_note', '1 left off. This destination takes up to 1 image per message.')
             ->assertJsonCount(2, 'data.media');
     }
 
@@ -112,9 +113,10 @@ class ItemMediaPreviewTest extends TestCase
         $this->actingAs($user)
             ->getJson(route('destination-summaries.show', [$organization, $telegram]))
             ->assertOk()
-            ->assertJsonPath('capabilities.supports_media', false)
-            ->assertJsonPath('capabilities.media.types', [])
-            ->assertJsonPath('capabilities.media.label', 'text only');
+            ->assertJsonPath('capabilities.supports_media', true)
+            ->assertJsonPath('capabilities.media.types', ['image'])
+            ->assertJsonPath('capabilities.media.max_count', 1)
+            ->assertJsonPath('capabilities.media.label', 'up to 1 image');
     }
 
     public function test_a_source_summary_shows_the_media_of_the_latest_item(): void
@@ -223,14 +225,14 @@ class ItemMediaPreviewTest extends TestCase
             ->assertJsonPath('trace.items.0.payload.media_count', 2)
             ->assertJsonMissingPath('trace.items.0.payload.media_left_off');
 
-        // A text-only destination would leave both off and still send the text.
+        // Telegram attaches the first picture and leaves the second off.
         $this->actingAs($user)
             ->getJson(route('pipeline-edge-traces.show', [$organization, $project, 'e4']))
             ->assertOk()
             ->assertJsonPath('trace.items.0.payload.text', 'Launch day')
-            ->assertJsonPath('trace.items.0.payload.media_count', 0)
-            ->assertJsonPath('trace.items.0.payload.media_left_off', 2)
-            ->assertJsonPath('trace.items.0.payload.media_note', 'Not attached. This destination sends text only.');
+            ->assertJsonPath('trace.items.0.payload.media_count', 1)
+            ->assertJsonPath('trace.items.0.payload.media_left_off', 1)
+            ->assertJsonPath('trace.items.0.payload.media_note', '1 left off. This destination takes up to 1 image per message.');
     }
 
     /**
