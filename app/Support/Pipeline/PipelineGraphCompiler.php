@@ -10,6 +10,7 @@ use App\Models\Project;
 use App\Models\Source;
 use App\Support\BroadcastFilters\BoundedRegex;
 use App\Support\BroadcastTransforms\TemplatePlaceholders;
+use App\Support\Mapping\ProviderSchemas;
 use Illuminate\Support\Collection;
 
 /**
@@ -34,10 +35,16 @@ class PipelineGraphCompiler
     private const MAX_PATHS = 200;
 
     /**
-     * Text fields a visual filter or transform rule may name. Published time
-     * is separate: those rules take a number of hours.
+     * Fields every item carries, whatever its source. A filter rule may also
+     * name any field its upstream source's schema lists.
      */
-    private const TEXT_FIELDS = ['title', 'body', 'author', 'link'];
+    private const SHARED_FIELDS = ['title', 'body', 'author', 'link', 'published_at', 'categories', 'media'];
+
+    private const FIELD_NAME = '/\A[A-Za-z_][A-Za-z0-9_]*\z/';
+
+    public function __construct(
+        private ProviderSchemas $schemas = new ProviderSchemas,
+    ) {}
 
     public function compile(PipelineGraph $graph, Project $project): PipelineCompilation
     {
@@ -124,6 +131,8 @@ class PipelineGraphCompiler
         }
 
         $routes = [];
+        /** @var array<string, PipelineIssue> $unknownFields */
+        $unknownFields = [];
         /** @var array<string, true> $recordPairs */
         $recordPairs = [];
 
@@ -144,9 +153,25 @@ class PipelineGraphCompiler
                 );
             }
 
+            $added = 0;
+
             foreach ($paths as $order => $path) {
-                $route = $this->routeFor($path, $nodesById, $sources, $destinations, $order);
-                $routes[] = $route;
+                $fieldProblems = $this->unknownFieldProblems($path, $nodesById, $sources);
+
+                if ($fieldProblems !== []) {
+                    foreach ($fieldProblems as $nodeId => $message) {
+                        $unknownFields[$nodeId.'|'.$message] = PipelineIssue::error($message, $nodeId);
+                    }
+
+                    continue;
+                }
+
+                $routes[] = $this->routeFor($path, $nodesById, $sources, $destinations, $order);
+                $added++;
+            }
+
+            if ($added === 0) {
+                continue;
             }
 
             $recordPair = $routes[array_key_last($routes)]->key();
@@ -164,6 +189,8 @@ class PipelineGraphCompiler
 
             $recordPairs[$recordPair] = true;
         }
+
+        array_push($issues, ...array_values($unknownFields));
 
         foreach ($graph->nodes as $node) {
             if (isset($connected[$node->id]) && ! isset($onCompletePath[$node->id]) && ! isset($broken[$node->id])) {
@@ -380,19 +407,18 @@ class PipelineGraphCompiler
         }
 
         $field = isset($rule['field']) && is_string($rule['field']) ? $rule['field'] : '';
+        $textRule = ! $type->checksPresence() && ! $type->needsHours();
 
-        if ($type->checksPresence()) {
-            if (! preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $field)) {
-                return 'choose the field to check.';
-            }
-        } elseif ($type->needsField() && ! in_array($field, self::TEXT_FIELDS, true)) {
+        if ($type->needsField() && ! preg_match(self::FIELD_NAME, $field)) {
             return 'choose the field to check.';
         }
 
-        if (in_array($type, [BroadcastFilterRuleType::TitleMatches, BroadcastFilterRuleType::AuthorEquals], true)
-            && $field !== ''
-            && ! in_array($field, self::TEXT_FIELDS, true)) {
+        if ($textRule && $field !== '' && ! preg_match(self::FIELD_NAME, $field)) {
             return 'choose the field to check.';
+        }
+
+        if ($textRule && $field === 'published_at') {
+            return 'use Within the last or More than to check when the item was published.';
         }
 
         if ($type->needsHours() && $field !== '' && $field !== 'published_at') {
@@ -459,6 +485,72 @@ class PipelineGraphCompiler
     }
 
     /**
+     * Filter rules on this path that name a field its source does not have.
+     * Such a rule would skip every item, or let every item through, so the
+     * path does not compile and the filter is flagged instead. Sources with
+     * no known schema are not checked.
+     *
+     * @param  list<string>  $path
+     * @param  array<string, PipelineNode>  $nodesById
+     * @param  Collection<int, Source>  $sources
+     * @return array<string, string> Messages keyed by filter node id.
+     */
+    private function unknownFieldProblems(array $path, array $nodesById, Collection $sources): array
+    {
+        $sourceNode = $nodesById[$path[0]];
+        $source = $sourceNode->sourceId() === null ? null : $sources->get($sourceNode->sourceId());
+        if (! $source instanceof Source || $source->type === '') {
+            return [];
+        }
+
+        $type = $source->type;
+        $schema = $this->schemas->sourceSchema($type);
+
+        if ($schema === null) {
+            return [];
+        }
+
+        $known = array_fill_keys(self::SHARED_FIELDS, true);
+
+        foreach ($schema->fields as $field) {
+            $known[$field->name] = true;
+        }
+
+        foreach (array_keys($this->schemas->sourceSample($type) ?? []) as $name) {
+            $known[(string) $name] = true;
+        }
+
+        $problems = [];
+
+        foreach ($path as $id) {
+            $node = $nodesById[$id];
+
+            if ($node->type !== PipelineNodeType::Filter) {
+                continue;
+            }
+
+            foreach ($node->rules() as $index => $rule) {
+                $field = isset($rule['field']) && is_string($rule['field']) ? $rule['field'] : '';
+
+                if ($field === '' || isset($known[$field])) {
+                    continue;
+                }
+
+                $problems[$node->id] = sprintf(
+                    'Rule %d: %s has no field “%s”. Choose one of its fields.',
+                    $index + 1,
+                    $source->name,
+                    $field,
+                );
+
+                break;
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
      * @param  array<string, mixed>  $rule
      * @return array<string, mixed>
      */
@@ -468,8 +560,10 @@ class PipelineGraphCompiler
         $type = BroadcastFilterRuleType::from((string) $rule['type']);
         $normalized = ['type' => $type->value];
 
-        if ($type->needsField()) {
-            $normalized['field'] = (string) $rule['field'];
+        $field = isset($rule['field']) && is_string($rule['field']) ? $rule['field'] : '';
+
+        if ($type->needsField() || ($field !== '' && ! $type->needsHours())) {
+            $normalized['field'] = $field;
         }
 
         if ($type->needsValue()) {

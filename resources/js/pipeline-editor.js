@@ -402,11 +402,32 @@
         return Array.from(bag.values());
     }
 
+    /*
+     * A filter checks the item as its source fetched it, so it offers the
+     * fields of the sources upstream of it. A transform also sees the fields
+     * a mapping before it has set.
+     */
     function ruleFields(node) {
-        return fieldsEntering(node.id).map((field) => ({
+        const fields = node.type === 'filter' ? sourceFieldsEntering(node.id) : fieldsEntering(node.id);
+
+        return fields.map((field) => ({
             value: field.name,
             label: field.label || field.name,
         }));
+    }
+
+    function sourceFieldsEntering(nodeId) {
+        const bag = new Map();
+
+        upstreamNodes(nodeId, 'source').forEach((source) => {
+            fieldsAddedBy(source).forEach((field) => {
+                if (field.name && !bag.has(field.name)) {
+                    bag.set(field.name, field);
+                }
+            });
+        });
+
+        return Array.from(bag.values());
     }
 
     function operationsFor(node, fieldName) {

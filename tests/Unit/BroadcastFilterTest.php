@@ -249,6 +249,84 @@ class BroadcastFilterTest extends TestCase
         ], $item)->passed);
     }
 
+    public function test_text_rules_read_provider_fields_the_way_a_mapping_does(): void
+    {
+        $item = $this->item([
+            'metadata' => [
+                'source_fields' => [
+                    'text' => 'Pulled a rare card today',
+                    'linked_url' => 'https://i.redd.it/sample.jpeg',
+                ],
+            ],
+        ]);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'contains', 'field' => 'linked_url', 'value' => 'i.redd.it']],
+        ], $item)->passed);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'title_matches', 'field' => 'text', 'value' => '^Pulled']],
+        ], $item)->passed);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'author_equals', 'field' => 'linked_url', 'value' => 'HTTPS://i.redd.it/sample.jpeg']],
+        ], $item)->passed);
+
+        $skipped = $this->evaluator->evaluate([
+            'rules' => [['type' => 'contains', 'field' => 'linked_url', 'value' => 'youtube.com']],
+        ], $item);
+
+        $this->assertFalse($skipped->passed);
+        $this->assertSame('Linked URL does not contain “youtube.com”', $skipped->skipReason);
+
+        $excluded = $this->evaluator->evaluate([
+            'rules' => [['type' => 'does_not_contain', 'field' => 'text', 'value' => 'rare']],
+        ], $item);
+
+        $this->assertFalse($excluded->passed);
+        $this->assertSame('Text contains “rare”', $excluded->skipReason);
+    }
+
+    public function test_a_list_field_matches_when_any_element_matches(): void
+    {
+        $item = $this->item([
+            'metadata' => ['categories' => ['Pokemon', 'Trading cards']],
+            'media' => [
+                ['type' => 'image', 'url' => 'https://cdn.example.test/a.jpg'],
+                ['type' => 'video', 'url' => 'https://video.example.test/b.mp4'],
+            ],
+        ]);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'author_equals', 'field' => 'categories', 'value' => 'trading cards']],
+        ], $item)->passed);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'contains', 'field' => 'media', 'value' => 'video.example.test']],
+        ], $item)->passed);
+
+        $this->assertFalse($this->evaluator->evaluate([
+            'rules' => [['type' => 'does_not_contain', 'field' => 'categories', 'value' => 'pokemon']],
+        ], $item)->passed);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'does_not_contain', 'field' => 'categories', 'value' => 'news']],
+        ], $item)->passed);
+    }
+
+    public function test_a_text_rule_on_a_field_the_item_lacks_treats_it_as_empty(): void
+    {
+        $item = $this->item();
+
+        $this->assertFalse($this->evaluator->evaluate([
+            'rules' => [['type' => 'contains', 'field' => 'linked_url', 'value' => 'x']],
+        ], $item)->passed);
+
+        $this->assertTrue($this->evaluator->evaluate([
+            'rules' => [['type' => 'does_not_contain', 'field' => 'linked_url', 'value' => 'x']],
+        ], $item)->passed);
+    }
+
     public function test_an_invalid_pattern_is_rejected_by_the_bounded_regex_helper(): void
     {
         $this->assertFalse(BoundedRegex::isValid('('));
