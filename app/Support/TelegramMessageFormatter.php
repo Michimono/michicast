@@ -3,8 +3,10 @@
 namespace App\Support;
 
 /**
- * Escapes and truncates a prepared message for Telegram's parse modes so the
- * Bot API accepts it and the 4096-character limit is never broken mid-token.
+ * Escapes a prepared message for Telegram's parse modes so the Bot API
+ * accepts it, and fits it into the 4096-character limit: cut to one message,
+ * or split into several without breaking an escape, an HTML entity or a
+ * MarkdownV2 formatting entity across parts.
  *
  * MarkdownV2 preserves intentional formatting (*bold*, _italic_, ...) while
  * escaping reserved characters in plain text and inside entities. CommonMark
@@ -24,21 +26,189 @@ class TelegramMessageFormatter
     public function format(PreparedMessage $message, string $parseMode): array
     {
         $parseMode = $this->normalizeParseMode($parseMode);
+
+        $escaped = implode('', array_map(
+            fn (array $segment): string => $segment['open'].$segment['body'].$segment['close'],
+            $this->segments($this->plainText($message), $parseMode),
+        ));
+
+        return [
+            'text' => $this->truncate($escaped, $parseMode),
+            'parse_mode' => $parseMode,
+        ];
+    }
+
+    /**
+     * The message as one or more Telegram messages. When $split is false it
+     * is the single truncated message format() gives; when true the full
+     * text is spread over as many messages as it needs, in order.
+     *
+     * @return array{parts: list<string>, parse_mode: string}
+     */
+    public function formatParts(PreparedMessage $message, string $parseMode, bool $split): array
+    {
+        if (! $split) {
+            $formatted = $this->format($message, $parseMode);
+
+            return ['parts' => [$formatted['text']], 'parse_mode' => $formatted['parse_mode']];
+        }
+
+        $parseMode = $this->normalizeParseMode($parseMode);
+        $parts = $this->split($this->segments($this->plainText($message), $parseMode), $parseMode);
+
+        return ['parts' => $parts === [] ? [''] : $parts, 'parse_mode' => $parseMode];
+    }
+
+    private function plainText(PreparedMessage $message): string
+    {
         $plain = $message->body;
 
         if (is_string($message->link) && trim($message->link) !== '') {
             $plain .= "\n\n".trim($message->link);
         }
 
-        $escaped = match ($parseMode) {
-            self::PARSE_MODE_MARKDOWN_V2 => $this->prepareMarkdownV2($plain),
-            default => $this->escapeHtml($plain),
-        };
+        return $plain;
+    }
 
-        return [
-            'text' => $this->truncate($escaped, $parseMode),
-            'parse_mode' => $parseMode,
-        ];
+    /**
+     * The escaped text as a run of segments. A formatting entity keeps its
+     * delimiters apart from its body so a split can close and reopen it; an
+     * atomic segment (a link) is never split.
+     *
+     * @return list<array{open: string, body: string, close: string, atomic: bool}>
+     */
+    private function segments(string $plain, string $parseMode): array
+    {
+        if ($parseMode === self::PARSE_MODE_MARKDOWN_V2) {
+            return $this->markdownV2Segments($this->normalizeCommonMarkBold($plain));
+        }
+
+        return [$this->plainSegment($this->escapeHtml($plain))];
+    }
+
+    /**
+     * @return array{open: string, body: string, close: string, atomic: bool}
+     */
+    private function plainSegment(string $escaped): array
+    {
+        return ['open' => '', 'body' => $escaped, 'close' => '', 'atomic' => false];
+    }
+
+    /**
+     * Pack segments into messages of at most MAX_LENGTH characters, breaking
+     * at a blank line, line break or space where one is close to the limit.
+     *
+     * @param  list<array{open: string, body: string, close: string, atomic: bool}>  $segments
+     * @return list<string>
+     */
+    private function split(array $segments, string $parseMode): array
+    {
+        $parts = [];
+        $current = '';
+
+        foreach ($segments as $segment) {
+            $body = $segment['body'];
+
+            while (true) {
+                $wrap = mb_strlen($segment['open']) + mb_strlen($segment['close']);
+                $room = self::MAX_LENGTH - mb_strlen($current) - $wrap;
+
+                if (mb_strlen($body) <= $room) {
+                    $current .= $segment['open'].$body.$segment['close'];
+
+                    break;
+                }
+
+                if ($segment['atomic']) {
+                    if ($current !== '') {
+                        $parts[] = $current;
+                        $current = '';
+
+                        continue;
+                    }
+
+                    // A single link longer than a whole message: send it as text.
+                    $segment = $this->plainSegment($segment['open'].$body.$segment['close']);
+                    $body = $segment['body'];
+
+                    continue;
+                }
+
+                $cut = $this->cutPoint($body, $room, $parseMode, $current === '');
+
+                if ($cut === 0) {
+                    $parts[] = $current;
+                    $current = '';
+
+                    continue;
+                }
+
+                $piece = rtrim(mb_substr($body, 0, $cut));
+                $parts[] = $current.($piece === '' ? '' : $segment['open'].$piece.$segment['close']);
+                $current = '';
+                $body = ltrim(mb_substr($body, $cut));
+
+                if ($body === '') {
+                    break;
+                }
+            }
+        }
+
+        if ($current !== '') {
+            $parts[] = $current;
+        }
+
+        return array_values(array_filter(
+            array_map(fn (string $part): string => trim($part), $parts),
+            fn (string $part): bool => $part !== '',
+        ));
+    }
+
+    /**
+     * How many characters of $body go into the current message. Prefers a
+     * blank line, then a line break, then a space in the second half of the
+     * room. With nothing natural to break on, a message that already holds
+     * text is closed instead ($force false, returns 0); an empty one is cut
+     * at the limit. Never ends inside an HTML entity or after a lone escape.
+     */
+    private function cutPoint(string $body, int $room, string $parseMode, bool $force): int
+    {
+        if ($room <= 0) {
+            return 0;
+        }
+
+        $window = mb_substr($body, 0, $room);
+        $cut = 0;
+
+        foreach (["\n\n", "\n", ' '] as $separator) {
+            $position = mb_strrpos($window, $separator);
+
+            if ($position !== false && $position > 0 && $position >= intdiv($room, 2)) {
+                $cut = $position + mb_strlen($separator);
+
+                break;
+            }
+        }
+
+        if ($cut === 0) {
+            if (! $force) {
+                return 0;
+            }
+
+            $cut = mb_strlen($window);
+        }
+
+        $head = mb_substr($body, 0, $cut);
+
+        if ($parseMode === self::PARSE_MODE_HTML && preg_match('/&[^;\s]*$/u', $head, $match, PREG_OFFSET_CAPTURE)) {
+            $cut = mb_strlen(substr($head, 0, $match[0][1]));
+        }
+
+        if ($parseMode === self::PARSE_MODE_MARKDOWN_V2 && preg_match('/\\\\+$/', $head, $match) && strlen($match[0]) % 2 === 1) {
+            $cut--;
+        }
+
+        return $cut > 0 ? $cut : ($force ? 1 : 0);
     }
 
     public function normalizeParseMode(string $parseMode): string
@@ -100,6 +270,17 @@ class TelegramMessageFormatter
      */
     public function escapeMarkdownV2PreservingMarkup(string $text): string
     {
+        return implode('', array_map(
+            fn (array $segment): string => $segment['open'].$segment['body'].$segment['close'],
+            $this->markdownV2Segments($text),
+        ));
+    }
+
+    /**
+     * @return list<array{open: string, body: string, close: string, atomic: bool}>
+     */
+    private function markdownV2Segments(string $text): array
+    {
         // Order matters: fenced/code/spoiler/underline before single markers.
         $pattern = '/```([\s\S]*?)```'
             .'|`([^`]+)`'
@@ -112,10 +293,10 @@ class TelegramMessageFormatter
             .'/u';
 
         if (! preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE | PREG_SET_ORDER)) {
-            return $this->escapeMarkdownV2($text);
+            return [$this->plainSegment($this->escapeMarkdownV2($text))];
         }
 
-        $result = '';
+        $segments = [];
         $offset = 0;
 
         foreach ($matches as $match) {
@@ -123,61 +304,47 @@ class TelegramMessageFormatter
             $start = $match[0][1];
 
             if ($start > $offset) {
-                $result .= $this->escapeMarkdownV2(substr($text, $offset, $start - $offset));
+                $segments[] = $this->plainSegment($this->escapeMarkdownV2(substr($text, $offset, $start - $offset)));
             }
 
-            $result .= $this->rebuildMarkdownV2Entity($match);
+            $segments[] = $this->markdownV2EntitySegment($match);
             $offset = $start + strlen($full);
         }
 
         if ($offset < strlen($text)) {
-            $result .= $this->escapeMarkdownV2(substr($text, $offset));
+            $segments[] = $this->plainSegment($this->escapeMarkdownV2(substr($text, $offset)));
         }
 
-        return $result;
+        return $segments;
     }
 
     /**
      * @param  array<int, array{0: string, 1: int}>  $match
+     * @return array{open: string, body: string, close: string, atomic: bool}
      */
-    private function rebuildMarkdownV2Entity(array $match): string
+    private function markdownV2EntitySegment(array $match): array
     {
-        if (($match[1][1] ?? -1) >= 0) {
-            return '```'.$this->escapeMarkdownV2($match[1][0]).'```';
-        }
+        $delimiters = [1 => '```', 2 => '`', 3 => '||', 4 => '__', 5 => '*', 6 => '_', 7 => '~'];
 
-        if (($match[2][1] ?? -1) >= 0) {
-            return '`'.$this->escapeMarkdownV2($match[2][0]).'`';
-        }
-
-        if (($match[3][1] ?? -1) >= 0) {
-            return '||'.$this->escapeMarkdownV2($match[3][0]).'||';
-        }
-
-        if (($match[4][1] ?? -1) >= 0) {
-            return '__'.$this->escapeMarkdownV2($match[4][0]).'__';
-        }
-
-        if (($match[5][1] ?? -1) >= 0) {
-            return '*'.$this->escapeMarkdownV2($match[5][0]).'*';
-        }
-
-        if (($match[6][1] ?? -1) >= 0) {
-            return '_'.$this->escapeMarkdownV2($match[6][0]).'_';
-        }
-
-        if (($match[7][1] ?? -1) >= 0) {
-            return '~'.$this->escapeMarkdownV2($match[7][0]).'~';
+        foreach ($delimiters as $group => $delimiter) {
+            if (($match[$group][1] ?? -1) >= 0) {
+                return [
+                    'open' => $delimiter,
+                    'body' => $this->escapeMarkdownV2($match[$group][0]),
+                    'close' => $delimiter,
+                    'atomic' => false,
+                ];
+            }
         }
 
         if (($match[8][1] ?? -1) >= 0) {
             $label = $this->escapeMarkdownV2($match[8][0]);
             $url = $this->escapeMarkdownV2LinkUrl($match[9][0] ?? '');
 
-            return '['.$label.']('.$url.')';
+            return ['open' => '', 'body' => '['.$label.']('.$url.')', 'close' => '', 'atomic' => true];
         }
 
-        return $this->escapeMarkdownV2($match[0][0]);
+        return $this->plainSegment($this->escapeMarkdownV2($match[0][0]));
     }
 
     /**

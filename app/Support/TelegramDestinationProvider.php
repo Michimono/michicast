@@ -33,6 +33,14 @@ class TelegramDestinationProvider implements DestinationProvider
 
     public const SEND_IMAGES_OFF = 'off';
 
+    public const LONG_MESSAGES_TRUNCATE = 'truncate';
+
+    public const LONG_MESSAGES_SPLIT = 'split';
+
+    public const LINK_PREVIEWS_ON = 'on';
+
+    public const LINK_PREVIEWS_OFF = 'off';
+
     public function __construct(
         private TelegramMessageFormatter $formatter = new TelegramMessageFormatter,
         private SecretRedactor $secrets = new SecretRedactor,
@@ -62,6 +70,14 @@ class TelegramDestinationProvider implements DestinationProvider
             'send_images' => ['nullable', 'string', Rule::in([
                 self::SEND_IMAGES_ON,
                 self::SEND_IMAGES_OFF,
+            ])],
+            'long_messages' => ['nullable', 'string', Rule::in([
+                self::LONG_MESSAGES_TRUNCATE,
+                self::LONG_MESSAGES_SPLIT,
+            ])],
+            'link_previews' => ['nullable', 'string', Rule::in([
+                self::LINK_PREVIEWS_ON,
+                self::LINK_PREVIEWS_OFF,
             ])],
         ];
     }
@@ -100,6 +116,28 @@ class TelegramDestinationProvider implements DestinationProvider
                 options: [
                     self::SEND_IMAGES_ON => 'Send the image with the message',
                     self::SEND_IMAGES_OFF => 'Text only',
+                ],
+            ),
+            new ConfigurationField(
+                name: 'long_messages',
+                label: 'Long messages',
+                optional: true,
+                type: ConfigurationFieldType::Select,
+                hint: 'Telegram allows 4096 characters per message. Longer text is cut to fit, or sent in full as several messages in a row.',
+                options: [
+                    self::LONG_MESSAGES_TRUNCATE => 'Cut to one message',
+                    self::LONG_MESSAGES_SPLIT => 'Split into several messages',
+                ],
+            ),
+            new ConfigurationField(
+                name: 'link_previews',
+                label: 'Link previews',
+                optional: true,
+                type: ConfigurationFieldType::Select,
+                hint: 'Whether Telegram shows a preview card for the first link in a text message.',
+                options: [
+                    self::LINK_PREVIEWS_ON => 'Show link previews',
+                    self::LINK_PREVIEWS_OFF => 'No link previews',
                 ],
             ),
         ];
@@ -183,20 +221,22 @@ class TelegramDestinationProvider implements DestinationProvider
             return DeliveryResult::permanentFailure('The Telegram destination has no chat id.');
         }
 
-        $formatted = $this->formatter->format(
+        $formatted = $this->formatter->formatParts(
             $message,
             is_string($destination->config('parse_mode'))
                 ? $destination->config('parse_mode')
                 : TelegramMessageFormatter::PARSE_MODE_HTML,
+            $destination->config('long_messages') === self::LONG_MESSAGES_SPLIT,
         );
+        $parts = $formatted['parts'];
 
         $image = $this->imageUrl($destination, $message);
 
-        if ($image !== null && mb_strlen($formatted['text']) <= self::MAX_CAPTION_LENGTH) {
+        if ($image !== null && count($parts) === 1 && mb_strlen($parts[0]) <= self::MAX_CAPTION_LENGTH) {
             $photo = $this->attempt($token, 'sendPhoto', [
                 'chat_id' => $chatId,
                 'photo' => $image,
-                'caption' => $formatted['text'],
+                'caption' => $parts[0],
                 'parse_mode' => $formatted['parse_mode'],
             ]);
 
@@ -207,14 +247,34 @@ class TelegramDestinationProvider implements DestinationProvider
             }
         }
 
-        $response = $this->attempt($token, 'sendMessage', [
-            'chat_id' => $chatId,
-            'text' => $formatted['text'],
-            'parse_mode' => $formatted['parse_mode'],
-            'disable_web_page_preview' => false,
-        ]);
+        $first = null;
 
-        return $response instanceof Response ? $this->deliveryFromResponse($response, $token) : $response;
+        foreach ($parts as $index => $text) {
+            $response = $this->attempt($token, 'sendMessage', [
+                'chat_id' => $chatId,
+                'text' => $text,
+                'parse_mode' => $formatted['parse_mode'],
+                'link_preview_options' => [
+                    'is_disabled' => $destination->config('link_previews') === self::LINK_PREVIEWS_OFF,
+                ],
+            ]);
+            $result = $response instanceof Response ? $this->deliveryFromResponse($response, $token) : $response;
+
+            if (! $result->successful) {
+                // Once a part is out, retrying would send it twice, so a later
+                // failure stops here and says how far the message got.
+                return $index === 0 ? $result : DeliveryResult::permanentFailure(sprintf(
+                    'Sent %d of %d parts, then Telegram failed on the next one: %s',
+                    $index,
+                    count($parts),
+                    $result->failureReason ?? 'no reason given.',
+                ));
+            }
+
+            $first ??= $result;
+        }
+
+        return $first ?? DeliveryResult::permanentFailure('The Telegram message was empty.');
     }
 
     /**

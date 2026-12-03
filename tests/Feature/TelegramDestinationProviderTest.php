@@ -289,6 +289,165 @@ class TelegramDestinationProviderTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/&[^;]*$/', $truncated);
     }
 
+    public function test_long_text_is_still_cut_to_one_message_by_default(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 1]], 200),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(),
+            new PreparedMessage(str_repeat('word ', 2000)),
+        );
+
+        $this->assertTrue($result->successful);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => mb_strlen($request->data()['text']) === TelegramMessageFormatter::MAX_LENGTH);
+    }
+
+    public function test_split_mode_sends_the_full_text_in_order_as_several_messages(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::sequence()
+                ->push(['ok' => true, 'result' => ['message_id' => 101]], 200)
+                ->push(['ok' => true, 'result' => ['message_id' => 102]], 200)
+                ->push(['ok' => true, 'result' => ['message_id' => 103]], 200),
+        ]);
+
+        $paragraphs = [];
+
+        for ($i = 1; $i <= 30; $i++) {
+            $paragraphs[] = 'Paragraph '.$i.' '.str_repeat('lorem ipsum ', 25);
+        }
+
+        $body = implode("\n\n", $paragraphs);
+
+        $result = $this->provider()->publish(
+            $this->definition(['chat_id' => '@pocketnews', 'long_messages' => TelegramDestinationProvider::LONG_MESSAGES_SPLIT]),
+            new PreparedMessage($body, 'https://example.com/posts/1'),
+        );
+
+        $this->assertTrue($result->successful);
+        $this->assertSame('101', $result->externalReference);
+
+        $sent = Http::recorded()->map(fn (array $pair): string => $pair[0]->data()['text'])->all();
+
+        $this->assertCount(3, $sent);
+
+        foreach ($sent as $text) {
+            $this->assertLessThanOrEqual(TelegramMessageFormatter::MAX_LENGTH, mb_strlen($text));
+        }
+
+        $this->assertStringStartsWith('Paragraph 1 ', $sent[0]);
+        $this->assertStringEndsWith('https://example.com/posts/1', $sent[2]);
+        $this->assertSame(
+            preg_replace('/\s+/', '', $body.'https://example.com/posts/1'),
+            preg_replace('/\s+/', '', implode('', $sent)),
+        );
+    }
+
+    public function test_split_mode_keeps_markdown_v2_formatting_balanced_across_parts(): void
+    {
+        $formatter = new TelegramMessageFormatter;
+        $body = 'Intro. *'.trim(str_repeat('bold words ', 700)).'* outro.';
+
+        $formatted = $formatter->formatParts(new PreparedMessage($body), TelegramMessageFormatter::PARSE_MODE_MARKDOWN_V2, true);
+
+        $this->assertCount(2, $formatted['parts']);
+        $this->assertStringStartsWith('Intro\\. *bold words', $formatted['parts'][0]);
+        $this->assertStringEndsWith('*', $formatted['parts'][0]);
+        $this->assertStringStartsWith('*', $formatted['parts'][1]);
+        $this->assertStringEndsWith('* outro\\.', $formatted['parts'][1]);
+
+        foreach ($formatted['parts'] as $part) {
+            $this->assertLessThanOrEqual(TelegramMessageFormatter::MAX_LENGTH, mb_strlen($part));
+            $this->assertSame(0, substr_count($part, '*') % 2);
+        }
+    }
+
+    public function test_split_mode_never_breaks_an_escape_or_an_html_entity(): void
+    {
+        $formatter = new TelegramMessageFormatter;
+
+        $html = $formatter->formatParts(new PreparedMessage(str_repeat('&', 3000)), TelegramMessageFormatter::PARSE_MODE_HTML, true);
+
+        $this->assertGreaterThan(1, count($html['parts']));
+
+        foreach ($html['parts'] as $part) {
+            $this->assertLessThanOrEqual(TelegramMessageFormatter::MAX_LENGTH, mb_strlen($part));
+            $this->assertMatchesRegularExpression('/^(&amp;)+$/', $part);
+        }
+
+        $markdown = $formatter->formatParts(new PreparedMessage(str_repeat('.', 5000)), TelegramMessageFormatter::PARSE_MODE_MARKDOWN_V2, true);
+
+        $this->assertGreaterThan(1, count($markdown['parts']));
+
+        foreach ($markdown['parts'] as $part) {
+            $this->assertLessThanOrEqual(TelegramMessageFormatter::MAX_LENGTH, mb_strlen($part));
+            $this->assertMatchesRegularExpression('/^(\\\\\.)+$/', $part);
+        }
+
+        $this->assertSame(5000, array_sum(array_map(fn (string $part): int => substr_count($part, '.'), $markdown['parts'])));
+    }
+
+    public function test_a_short_message_in_split_mode_is_one_message(): void
+    {
+        $formatter = new TelegramMessageFormatter;
+
+        $formatted = $formatter->formatParts(new PreparedMessage('See *title*'), TelegramMessageFormatter::PARSE_MODE_MARKDOWN_V2, true);
+
+        $this->assertSame(['See *title*'], $formatted['parts']);
+    }
+
+    public function test_a_later_part_failing_is_not_retried_and_says_how_far_it_got(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::sequence()
+                ->push(['ok' => true, 'result' => ['message_id' => 7]], 200)
+                ->whenEmpty(Http::response(['ok' => false, 'description' => 'Bad Request: chat not found'], 400)),
+        ]);
+
+        $result = $this->provider()->publish(
+            $this->definition(['chat_id' => '@pocketnews', 'long_messages' => TelegramDestinationProvider::LONG_MESSAGES_SPLIT]),
+            new PreparedMessage(str_repeat('word ', 2000)),
+        );
+
+        $this->assertFalse($result->successful);
+        $this->assertSame(DeliveryFailure::Permanent, $result->failure);
+        $this->assertStringContainsString('Sent 1 of 3 parts', (string) $result->failureReason);
+        $this->assertStringContainsString('chat not found', (string) $result->failureReason);
+    }
+
+    public function test_link_previews_are_on_by_default_and_can_be_turned_off(): void
+    {
+        Http::fake([
+            'api.telegram.org/bot*/sendMessage' => Http::response(['ok' => true, 'result' => ['message_id' => 1]], 200),
+        ]);
+
+        $this->provider()->publish($this->definition(), new PreparedMessage('Read https://example.com'));
+        $this->provider()->publish(
+            $this->definition(['chat_id' => '@pocketnews', 'link_previews' => TelegramDestinationProvider::LINK_PREVIEWS_OFF]),
+            new PreparedMessage('Read https://example.com'),
+        );
+
+        $sent = Http::recorded()->map(fn (array $pair): array => $pair[0]->data())->all();
+
+        $this->assertSame(['is_disabled' => false], $sent[0]['link_preview_options']);
+        $this->assertSame(['is_disabled' => true], $sent[1]['link_preview_options']);
+        $this->assertArrayNotHasKey('disable_web_page_preview', $sent[0]);
+    }
+
+    public function test_the_long_message_and_link_preview_settings_accept_only_their_options(): void
+    {
+        $rules = $this->provider()->configurationRules();
+
+        $this->assertFalse(validator(['chat_id' => '@a', 'long_messages' => 'truncate', 'link_previews' => 'on'], $rules)->fails());
+        $this->assertFalse(validator(['chat_id' => '@a', 'long_messages' => 'split', 'link_previews' => 'off'], $rules)->fails());
+        $this->assertFalse(validator(['chat_id' => '@a'], $rules)->fails());
+        $this->assertTrue(validator(['chat_id' => '@a', 'long_messages' => 'sometimes'], $rules)->fails());
+        $this->assertTrue(validator(['chat_id' => '@a', 'link_previews' => 'maybe'], $rules)->fails());
+    }
+
     public function test_a_bad_chat_id_is_a_permanent_failure(): void
     {
         Http::fake([
