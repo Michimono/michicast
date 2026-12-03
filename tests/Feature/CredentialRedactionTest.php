@@ -18,6 +18,7 @@ use App\Support\ExecutingProjectRunner;
 use App\Support\PreparedMessage;
 use App\Support\RecordingDestinationProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -31,6 +32,10 @@ class CredentialRedactionTest extends TestCase
     private const TELEGRAM_TOKEN = '123456789:AAHcredentialAuditTelegramToken_xyz';
 
     private const DISCORD_WEBHOOK = 'https://discord.com/api/webhooks/123456789012345678/credentialAuditDiscordWebhookToken_xyz';
+
+    private const WEBHOOK_URL = 'https://93.184.216.34/hooks/credentialAuditWebhookPath_xyz';
+
+    private const WEBHOOK_HEADER = 'credentialAuditWebhookHeader_xyz';
 
     private const RECORDING_SECRET = 'recording/secret+value-xyz';
 
@@ -107,6 +112,35 @@ class CredentialRedactionTest extends TestCase
 
         Log::error('Discord delivery failed.', ['detail' => $delivery->error_detail, 'url' => self::DISCORD_WEBHOOK.'?wait=true']);
         $this->assertLogExcludes('credentialAuditDiscordWebhookToken_xyz');
+    }
+
+    public function test_a_failed_webhook_call_stores_and_shows_no_url_or_header(): void
+    {
+        Http::fake(['93.184.216.34/*' => function () {
+            throw new ConnectionException('cURL error 7: failed to connect to '.self::WEBHOOK_URL.' with '.self::WEBHOOK_HEADER);
+        }]);
+        config(['michicast.retry.max_attempts' => 1]);
+
+        [$user, $organization, $project, $broadcast] = $this->broadcastTo('webhook', [], [
+            'webhook_url' => self::WEBHOOK_URL,
+            'headers' => 'X-Api-Key: '.self::WEBHOOK_HEADER,
+        ]);
+
+        $this->runner()->run($project);
+
+        $delivery = $broadcast->deliveries()->sole();
+        $this->assertStringContainsString('webhook', (string) $delivery->error_detail);
+        $this->assertPersistedRecordsExclude('credentialAuditWebhookPath_xyz');
+        $this->assertPersistedRecordsExclude(self::WEBHOOK_HEADER);
+
+        $this->actingAs($user)
+            ->get(route('broadcast-deliveries.index', [$organization, $broadcast, 'status' => 'failed']))
+            ->assertOk()
+            ->assertDontSee('credentialAuditWebhookPath_xyz')
+            ->assertDontSee(self::WEBHOOK_HEADER);
+
+        Log::error('Webhook delivery failed.', ['detail' => $delivery->error_detail, 'key' => self::WEBHOOK_HEADER]);
+        $this->assertLogExcludes(self::WEBHOOK_HEADER);
     }
 
     public function test_a_provider_exception_is_redacted_in_the_log_and_every_run_record(): void

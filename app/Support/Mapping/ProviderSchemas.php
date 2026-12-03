@@ -8,6 +8,7 @@ use App\Support\Mapping\Schemas\RedditSourceSchema;
 use App\Support\Mapping\Schemas\RssSourceSchema;
 use App\Support\Mapping\Schemas\TelegramDestinationSchema;
 use App\Support\Mapping\Schemas\TwitterSourceSchema;
+use App\Support\Mapping\Schemas\WebhookDestinationSchema;
 use App\Support\Mapping\Schemas\WebPageSourceSchema;
 
 /**
@@ -37,6 +38,7 @@ final class ProviderSchemas
         return match ($type) {
             'telegram' => TelegramDestinationSchema::make(),
             'discord' => DiscordDestinationSchema::make(),
+            'webhook' => WebhookDestinationSchema::make(),
             'recording' => RecordingDestinationSchema::make(),
             default => null,
         };

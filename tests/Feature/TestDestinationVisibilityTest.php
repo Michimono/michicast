@@ -42,7 +42,7 @@ class TestDestinationVisibilityTest extends TestCase
         $project = Project::factory()->for($organization)->create();
 
         $registry = app(DestinationProviderRegistry::class);
-        $this->assertSame(['telegram', 'discord'], $registry->selectableTypes());
+        $this->assertSame(['telegram', 'discord', 'webhook'], $registry->selectableTypes());
         $this->assertSame('telegram', $registry->defaultType());
         $this->assertTrue($registry->has('recording'));
 
