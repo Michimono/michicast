@@ -145,6 +145,9 @@
     }
 
     function formatHintHtml() {
+        if ((state.destination && state.destination.type) === 'discord') {
+            return '<span class="mt-1 text-xs text-muted">Discord Markdown: **bold**, *italic* and [text](url). Mentions such as @everyone never ping anyone.</span>';
+        }
         if ((state.destination && state.destination.type) !== 'telegram') {
             return '';
         }

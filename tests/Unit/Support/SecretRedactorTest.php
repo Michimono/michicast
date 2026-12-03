@@ -54,4 +54,13 @@ class SecretRedactorTest extends TestCase
         $this->assertNull($secrets->mask(''));
         $this->assertNull($secrets->mask(['not', 'a', 'string']));
     }
+
+    public function test_a_discord_webhook_token_inside_its_url_is_redacted(): void
+    {
+        $redacted = (new SecretRedactor)->redact(
+            'cURL error 6 for https://discord.com/api/webhooks/123456789012345678/AbCdEf_webhook-token-0123456789?wait=true.',
+        );
+
+        $this->assertSame('cURL error 6 for https://discord.com/api/webhooks/[redacted]?wait=true.', $redacted);
+    }
 }

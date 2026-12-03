@@ -2,6 +2,7 @@
 
 namespace App\Support\Mapping;
 
+use App\Support\Mapping\Schemas\DiscordDestinationSchema;
 use App\Support\Mapping\Schemas\RecordingDestinationSchema;
 use App\Support\Mapping\Schemas\RedditSourceSchema;
 use App\Support\Mapping\Schemas\RssSourceSchema;
@@ -35,6 +36,7 @@ final class ProviderSchemas
     {
         return match ($type) {
             'telegram' => TelegramDestinationSchema::make(),
+            'discord' => DiscordDestinationSchema::make(),
             'recording' => RecordingDestinationSchema::make(),
             default => null,
         };

@@ -29,6 +29,8 @@ class SecretRedactor
         '#\b(?:Bearer|Token)\s+[A-Za-z0-9._~\-+/=]{8,}#i',
         '#\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}\b#',
         '#\bsk-[A-Za-z0-9]{20,}\b#',
+        // A Discord webhook's id and token, as they appear in its URL.
+        '#(?<=/webhooks/)\d{15,22}/[A-Za-z0-9_-]{20,}#',
         '#\b[A-Fa-f0-9]{32,}\b#',
     ];
 

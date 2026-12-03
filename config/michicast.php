@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\DiscordDestinationProvider;
 use App\Support\RecordingDestinationProvider;
 use App\Support\RedditSourceProvider;
 use App\Support\RssSourceProvider;
@@ -221,13 +222,14 @@ return [
     |
     | Destination types are resolved the same way sources are. The recording
     | destination keeps what it was asked to publish instead of sending it,
-    | useful in tests. Telegram is the first live destination.
+    | useful in tests. Telegram and Discord are the live destinations.
     |
     */
 
     'destinations' => [
         // Telegram first: the registry's first offered type is the form default.
         'telegram' => TelegramDestinationProvider::class,
+        'discord' => DiscordDestinationProvider::class,
         'recording' => RecordingDestinationProvider::class,
     ],
 
