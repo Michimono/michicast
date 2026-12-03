@@ -10,6 +10,7 @@ use App\Support\Mapping\Schemas\TelegramDestinationSchema;
 use App\Support\Mapping\Schemas\TwitterSourceSchema;
 use App\Support\Mapping\Schemas\WebhookDestinationSchema;
 use App\Support\Mapping\Schemas\WebPageSourceSchema;
+use App\Support\Mapping\Schemas\YouTubeSourceSchema;
 
 /**
  * Resolves content schemas and sample data for registered providers.
@@ -23,6 +24,7 @@ final class ProviderSchemas
             'reddit' => RedditSourceSchema::make(),
             'twitter' => TwitterSourceSchema::make(),
             'web_page' => WebPageSourceSchema::make(),
+            'youtube' => YouTubeSourceSchema::make(),
             'fake' => new ContentSchema(
                 version: RssSourceSchema::make()->version,
                 fields: RssSourceSchema::make()->fields,
@@ -54,6 +56,7 @@ final class ProviderSchemas
             'reddit' => RedditSourceSchema::sample(),
             'twitter' => TwitterSourceSchema::sample(),
             'web_page' => WebPageSourceSchema::sample(),
+            'youtube' => YouTubeSourceSchema::sample(),
             default => null,
         };
     }

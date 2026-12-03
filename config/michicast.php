@@ -8,6 +8,7 @@ use App\Support\TelegramDestinationProvider;
 use App\Support\TwitterSourceProvider;
 use App\Support\WebhookDestinationProvider;
 use App\Support\WebPageSourceProvider;
+use App\Support\YouTubeSourceProvider;
 
 return [
 
@@ -214,6 +215,7 @@ return [
         'reddit' => RedditSourceProvider::class,
         'twitter' => TwitterSourceProvider::class,
         'web_page' => WebPageSourceProvider::class,
+        'youtube' => YouTubeSourceProvider::class,
     ],
 
     /*

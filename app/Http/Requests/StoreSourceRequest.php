@@ -72,6 +72,7 @@ class StoreSourceRequest extends FormRequest
                     );
                 }
             },
+            fn (Validator $validator) => $this->resolveConfiguration($validator, $this->type()),
         ];
     }
 

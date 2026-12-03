@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?playlist_id=UUFctpiB_Hnlk3ejWfHqSm6Q"/>
+ <id>yt:playlist:UUFctpiB_Hnlk3ejWfHqSm6Q</id>
+ <yt:playlistId>UUFctpiB_Hnlk3ejWfHqSm6Q</yt:playlistId>
+ <yt:channelId>UCFctpiB_Hnlk3ejWfHqSm6Q</yt:channelId>
+ <title>Uploads from The Official Pokémon YouTube channel</title>
+ <author>
+  <name>The Official Pokémon YouTube channel</name>
+  <uri>https://www.youtube.com/channel/UCFctpiB_Hnlk3ejWfHqSm6Q</uri>
+ </author>
+ <published>2020-02-20T08:00:00+00:00</published>
+ <entry>
+  <id>yt:video:YJ-sEvE1wj8</id>
+  <yt:videoId>YJ-sEvE1wj8</yt:videoId>
+  <yt:channelId>UCFctpiB_Hnlk3ejWfHqSm6Q</yt:channelId>
+  <title>Gholdengo could make fetch happen</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/YJ-sEvE1wj8"/>
+  <author>
+   <name>The Official Pokémon YouTube channel</name>
+   <uri>https://www.youtube.com/channel/UCFctpiB_Hnlk3ejWfHqSm6Q</uri>
+  </author>
+  <published>2026-12-03T19:00:35+00:00</published>
+  <updated>2026-12-03T19:00:40+00:00</updated>
+  <media:group>
+   <media:title>Gholdengo could make fetch happen</media:title>
+   <media:content url="https://www.youtube.com/v/YJ-sEvE1wj8?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/YJ-sEvE1wj8/hqdefault.jpg" width="480" height="360"/>
+   <media:description>#Pokémon #PokemonHorizonsTheSeries #Gholdengo</media:description>
+   <media:community>
+    <media:starRating count="366" average="5.00" min="1" max="5"/>
+    <media:statistics views="1324"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:n8BFwn3NiPY</id>
+  <yt:videoId>n8BFwn3NiPY</yt:videoId>
+  <yt:channelId>UCFctpiB_Hnlk3ejWfHqSm6Q</yt:channelId>
+  <title>[UK] Pokémon Pokopia Expansion Pass—Part 2: Dazzling Decorations</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=n8BFwn3NiPY"/>
+  <author>
+   <name>The Official Pokémon YouTube channel</name>
+   <uri>https://www.youtube.com/channel/UCFctpiB_Hnlk3ejWfHqSm6Q</uri>
+  </author>
+  <published>2026-12-02T14:09:02+00:00</published>
+  <updated>2026-12-03T07:42:24+00:00</updated>
+  <media:group>
+   <media:title>[UK] Pokémon Pokopia Expansion Pass—Part 2: Dazzling Decorations</media:title>
+   <media:content url="https://www.youtube.com/v/n8BFwn3NiPY?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i3.ytimg.com/vi/n8BFwn3NiPY/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Here’s your decadently stylish preview of the #PokemonPokopia Expansion Pass—Part 2: Dazzling Decorations paid DLC! 🍨🎀
+
+A slightly peculiar-looking Alcremie called Galcremie will debut in Dazzling Decorations, which is scheduled for release on Wednesday, 9 December 2026!
+
+Official site: http://www.pokemon.co.uk
+Facebook: http://www.facebook.com/Pokemon
+X: https://x.com/PokemonNewsUK
+Instagram: http://www.instagram.com/pokemonnewsuk
+TikTok: http://www.tiktok.com/@pokemonuk</media:description>
+   <media:community>
+    <media:starRating count="1685" average="5.00" min="1" max="5"/>
+    <media:statistics views="108598"/>
+   </media:community>
+  </media:group>
+ </entry>
+</feed>

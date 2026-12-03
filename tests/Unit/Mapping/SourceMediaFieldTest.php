@@ -50,6 +50,7 @@ class SourceMediaFieldTest extends TestCase
             'web page' => ['web_page'],
             'reddit' => ['reddit'],
             'x' => ['twitter'],
+            'youtube' => ['youtube'],
             'fake' => ['fake'],
         ];
     }

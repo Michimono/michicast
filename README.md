@@ -1,6 +1,6 @@
 # Michicast
 
-Michicast collects content from sources such as RSS feeds and Reddit, filters and formats it, and delivers matching posts to destinations such as Telegram, Discord and any service that accepts a webhook.
+Michicast collects content from sources such as RSS feeds, Reddit and YouTube channels, filters and formats it, and delivers matching posts to destinations such as Telegram, Discord and any service that accepts a webhook.
 
 Its visual pipeline editor lets you connect sources, filters, mappings and destinations to build automated broadcasts.
 

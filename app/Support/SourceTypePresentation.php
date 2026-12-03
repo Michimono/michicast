@@ -14,6 +14,7 @@ class SourceTypePresentation
         'reddit' => ['name' => 'Reddit', 'descriptor' => 'Public feed', 'icon' => 'r/'],
         'twitter' => ['name' => 'Twitter / X', 'descriptor' => 'Public profile', 'icon' => '@'],
         'web_page' => ['name' => 'Web page', 'descriptor' => 'CSS selectors', 'icon' => '</>'],
+        'youtube' => ['name' => 'YouTube', 'descriptor' => 'Channel or playlist', 'icon' => 'YT'],
     ];
 
     /**

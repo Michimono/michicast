@@ -6,6 +6,7 @@ use App\Http\Requests\Concerns\ValidatesSourceConfiguration;
 use App\Models\Source;
 use App\Support\SourceScheduleFields;
 use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 
 class UpdateSourceRequest extends FormRequest
@@ -33,6 +34,20 @@ class UpdateSourceRequest extends FormRequest
             'config' => ['nullable', 'array'],
             ...SourceScheduleFields::rules(),
             ...$this->configurationRules($this->source()->type),
+        ];
+    }
+
+    /**
+     * @return array<int, callable>
+     */
+    public function after(): array
+    {
+        return [
+            fn (Validator $validator) => $this->resolveConfiguration(
+                $validator,
+                $this->source()->type,
+                $this->source()->config ?? [],
+            ),
         ];
     }
 
