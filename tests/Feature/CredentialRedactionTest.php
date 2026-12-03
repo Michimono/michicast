@@ -30,6 +30,8 @@ class CredentialRedactionTest extends TestCase
 
     private const TELEGRAM_TOKEN = '123456789:AAHcredentialAuditTelegramToken_xyz';
 
+    private const DISCORD_WEBHOOK = 'https://discord.com/api/webhooks/123456789012345678/credentialAuditDiscordWebhookToken_xyz';
+
     private const RECORDING_SECRET = 'recording/secret+value-xyz';
 
     private string $logPath;
@@ -81,6 +83,30 @@ class CredentialRedactionTest extends TestCase
 
         Log::error('Telegram delivery failed.', ['detail' => $delivery->error_detail, 'url' => 'https://api.telegram.org/bot'.self::TELEGRAM_TOKEN.'/sendMessage']);
         $this->assertLogExcludes(self::TELEGRAM_TOKEN);
+    }
+
+    public function test_a_failed_discord_call_stores_and_shows_no_webhook_url(): void
+    {
+        Http::fake(['discord.com/*' => Http::failedConnection()]);
+        config(['michicast.retry.max_attempts' => 1]);
+
+        [$user, $organization, $project, $broadcast] = $this->broadcastTo('discord', [], [
+            'webhook_url' => self::DISCORD_WEBHOOK,
+        ]);
+
+        $this->runner()->run($project);
+
+        $delivery = $broadcast->deliveries()->sole();
+        $this->assertStringContainsString('Discord', (string) $delivery->error_detail);
+        $this->assertPersistedRecordsExclude('credentialAuditDiscordWebhookToken_xyz');
+
+        $this->actingAs($user)
+            ->get(route('broadcast-deliveries.index', [$organization, $broadcast, 'status' => 'failed']))
+            ->assertOk()
+            ->assertDontSee('credentialAuditDiscordWebhookToken_xyz');
+
+        Log::error('Discord delivery failed.', ['detail' => $delivery->error_detail, 'url' => self::DISCORD_WEBHOOK.'?wait=true']);
+        $this->assertLogExcludes('credentialAuditDiscordWebhookToken_xyz');
     }
 
     public function test_a_provider_exception_is_redacted_in_the_log_and_every_run_record(): void

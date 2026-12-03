@@ -41,6 +41,9 @@ final class DefaultMappings
             'rss->telegram', 'fake->telegram', 'web_page->telegram' => $this->rssToTelegram($sourceType),
             'reddit->telegram' => $this->redditToTelegram(),
             'twitter->telegram' => $this->twitterToTelegram(),
+            'rss->discord', 'fake->discord', 'web_page->discord' => $this->toDiscord($sourceType, '{{body}}', '{{title}}'),
+            'reddit->discord' => $this->toDiscord('reddit', '{{text}}', '{{title}}'),
+            'twitter->discord' => $this->toDiscord('twitter', '{{body}}', null),
             'rss->recording', 'fake->recording', 'web_page->recording' => $this->rssToRecording($sourceType),
             'reddit->recording' => $this->redditToRecording(),
             'twitter->recording' => $this->twitterToRecording(),
@@ -74,6 +77,24 @@ final class DefaultMappings
                 'value' => '{{media}}',
             ]],
         ]);
+    }
+
+    /**
+     * Text as the message, and the title, link, first image and date as its card.
+     */
+    private function toDiscord(string $sourceType, string $text, ?string $title): MappingDefinition
+    {
+        $steps = [['set_field', ['field' => 'text', 'value' => $text]]];
+
+        if ($title !== null) {
+            $steps[] = ['set_field', ['field' => 'title', 'value' => $title]];
+        }
+
+        $steps[] = ['set_field', ['field' => 'link', 'value' => '{{link}}']];
+        $steps[] = ['set_field', ['field' => 'media', 'value' => '{{media}}']];
+        $steps[] = ['set_field', ['field' => 'timestamp', 'value' => '{{published_at}}']];
+
+        return $this->definition($sourceType, 'discord', $steps);
     }
 
     private function redditToRecording(): MappingDefinition
