@@ -12,6 +12,7 @@ class DestinationTypePresentation
     private const KNOWN = [
         'telegram' => ['name' => 'Telegram', 'descriptor' => 'Bot API', 'icon' => 'TG'],
         'discord' => ['name' => 'Discord', 'descriptor' => 'Webhook', 'icon' => 'DC'],
+        'webhook' => ['name' => 'Webhook', 'descriptor' => 'HTTP POST', 'icon' => 'WH'],
         'recording' => ['name' => 'Activity log', 'descriptor' => 'Testing', 'icon' => 'LOG'],
     ];
 

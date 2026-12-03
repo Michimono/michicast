@@ -28,8 +28,11 @@ class DestinationFormTest extends TestCase
             ->assertSee('You can send a test message once the destination is saved.')
             ->getContent();
 
-        $this->assertSame(3, substr_count($html, 'data-destination-type-option'));
+        $this->assertSame(4, substr_count($html, 'data-destination-type-option'));
         $this->assertStringContainsString('id="destination-discord-credentials-webhook_url"', $html);
+        $this->assertStringContainsString('id="destination-webhook-credentials-webhook_url"', $html);
+        $this->assertStringContainsString('<textarea', $html);
+        $this->assertStringContainsString('id="destination-webhook-credentials-headers"', $html);
         $this->assertStringContainsString('id="destination-telegram-chat_id"', $html);
         $this->assertStringContainsString('id="destination-telegram-credentials-bot_token"', $html);
         $this->assertStringContainsString('id="destination-recording-credentials-token"', $html);

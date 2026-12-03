@@ -44,6 +44,9 @@ final class DefaultMappings
             'rss->discord', 'fake->discord', 'web_page->discord' => $this->toDiscord($sourceType, '{{body}}', '{{title}}'),
             'reddit->discord' => $this->toDiscord('reddit', '{{text}}', '{{title}}'),
             'twitter->discord' => $this->toDiscord('twitter', '{{body}}', null),
+            'rss->webhook', 'fake->webhook', 'web_page->webhook' => $this->toWebhook($sourceType, '{{body}}', '{{title}}'),
+            'reddit->webhook' => $this->toWebhook('reddit', '{{text}}', '{{title}}'),
+            'twitter->webhook' => $this->toWebhook('twitter', '{{body}}', null),
             'rss->recording', 'fake->recording', 'web_page->recording' => $this->rssToRecording($sourceType),
             'reddit->recording' => $this->redditToRecording(),
             'twitter->recording' => $this->twitterToRecording(),
@@ -95,6 +98,25 @@ final class DefaultMappings
         $steps[] = ['set_field', ['field' => 'timestamp', 'value' => '{{published_at}}']];
 
         return $this->definition($sourceType, 'discord', $steps);
+    }
+
+    /**
+     * Each documented key of the webhook body, straight from the item.
+     */
+    private function toWebhook(string $sourceType, string $text, ?string $title): MappingDefinition
+    {
+        $steps = [];
+
+        if ($title !== null) {
+            $steps[] = ['set_field', ['field' => 'title', 'value' => $title]];
+        }
+
+        $steps[] = ['set_field', ['field' => 'text', 'value' => $text]];
+        $steps[] = ['set_field', ['field' => 'link', 'value' => '{{link}}']];
+        $steps[] = ['set_field', ['field' => 'media', 'value' => '{{media}}']];
+        $steps[] = ['set_field', ['field' => 'published_at', 'value' => '{{published_at}}']];
+
+        return $this->definition($sourceType, 'webhook', $steps);
     }
 
     private function redditToRecording(): MappingDefinition
