@@ -24,7 +24,7 @@ class SourceFormTest extends TestCase
 
         $tiles = $xpath->query('//input[@type="radio"][@name="type"][@data-source-type-option]');
         $values = array_map(fn (\DOMElement $node) => $node->getAttribute('value'), $this->elements($tiles));
-        $this->assertSame(['rss', 'reddit', 'twitter', 'web_page'], $values);
+        $this->assertSame(['rss', 'reddit', 'twitter', 'web_page', 'youtube'], $values);
 
         $checked = $xpath->query('//input[@data-source-type-option][@checked]');
         $this->assertSame(1, $checked->length);

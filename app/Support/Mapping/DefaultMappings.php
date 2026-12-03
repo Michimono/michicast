@@ -50,6 +50,10 @@ final class DefaultMappings
             'rss->recording', 'fake->recording', 'web_page->recording' => $this->rssToRecording($sourceType),
             'reddit->recording' => $this->redditToRecording(),
             'twitter->recording' => $this->twitterToRecording(),
+            'youtube->telegram' => $this->youTubeToTelegram(),
+            'youtube->discord' => $this->toDiscord('youtube', 'New video from {{channel}}', '{{title}}'),
+            'youtube->webhook' => $this->toWebhook('youtube', '{{description}}', '{{title}}'),
+            'youtube->recording' => $this->youTubeToRecording(),
             default => null,
         };
     }
@@ -125,6 +129,42 @@ final class DefaultMappings
             ['set_field', [
                 'field' => 'text',
                 'value' => "{{title}}{% if text %}\n\n{{text}}{% endif %}",
+            ]],
+            ['set_field', [
+                'field' => 'link',
+                'value' => '{{link}}',
+            ]],
+            ['set_field', [
+                'field' => 'media',
+                'value' => '{{media}}',
+            ]],
+        ]);
+    }
+
+    /**
+     * The title and a watch link with the thumbnail; descriptions are often
+     * long lists of links, so they are left for the member to add.
+     */
+    private function youTubeToTelegram(): MappingDefinition
+    {
+        return $this->definition('youtube', 'telegram', [
+            ['set_field', [
+                'field' => 'text',
+                'value' => "{{title}}\n\nWatch: {{link}}",
+            ]],
+            ['set_field', [
+                'field' => 'media',
+                'value' => '{{media}}',
+            ]],
+        ]);
+    }
+
+    private function youTubeToRecording(): MappingDefinition
+    {
+        return $this->definition('youtube', 'recording', [
+            ['set_field', [
+                'field' => 'text',
+                'value' => "{{title}}{% if description %}\n\n{{description}}{% endif %}",
             ]],
             ['set_field', [
                 'field' => 'link',

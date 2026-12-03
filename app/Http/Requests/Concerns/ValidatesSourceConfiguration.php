@@ -2,7 +2,10 @@
 
 namespace App\Http\Requests\Concerns;
 
+use App\Exceptions\SourceFetchFailedException;
+use App\Support\ResolvesSourceConfiguration;
 use App\Support\SourceProviderRegistry;
+use Illuminate\Contracts\Validation\Validator;
 
 /**
  * Source forms validate against the rules the chosen provider declares, so a
@@ -10,6 +13,13 @@ use App\Support\SourceProviderRegistry;
  */
 trait ValidatesSourceConfiguration
 {
+    /**
+     * The config a provider looked up after validation, when it does that.
+     *
+     * @var array<string, mixed>|null
+     */
+    private ?array $resolvedConfiguration = null;
+
     /**
      * The provider's rules, keyed for the nested `config` input.
      *
@@ -59,6 +69,10 @@ trait ValidatesSourceConfiguration
      */
     protected function configurationFor(string $type): array
     {
+        if ($this->resolvedConfiguration !== null) {
+            return $this->resolvedConfiguration;
+        }
+
         if (! $this->registry()->has($type)) {
             return [];
         }
@@ -72,6 +86,34 @@ trait ValidatesSourceConfiguration
         }
 
         return $config;
+    }
+
+    /**
+     * Let a provider look something up once, at save time, such as a YouTube
+     * handle's channel ID. Runs only on otherwise valid input, and a failed
+     * lookup becomes an error on the provider's first field.
+     *
+     * @param  array<string, mixed>  $previous  The config stored before this save.
+     */
+    protected function resolveConfiguration(Validator $validator, string $type, array $previous = []): void
+    {
+        if ($validator->errors()->isNotEmpty() || ! $this->registry()->has($type)) {
+            return;
+        }
+
+        $provider = $this->registry()->get($type);
+
+        if (! $provider instanceof ResolvesSourceConfiguration) {
+            return;
+        }
+
+        try {
+            $this->resolvedConfiguration = $provider->resolveConfiguration($this->configurationFor($type), $previous);
+        } catch (SourceFetchFailedException $exception) {
+            $field = $provider->configurationFields()[0]->name ?? 'type';
+
+            $validator->errors()->add('config.'.$field, $exception->getMessage());
+        }
     }
 
     /**
