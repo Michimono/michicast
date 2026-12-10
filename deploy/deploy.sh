@@ -7,6 +7,11 @@
 # and asks for the values only you know (domain, emails, mail). Later runs ask
 # nothing unless a required value is missing, then deploy.
 #
+# Caddy and MySQL are the droplet's shared services, owned by
+# laravel-droplet-infra (shared/) and started there first. Michicast only
+# talks to them through that repo's shared/app.sh: it asks for its database
+# and user and hands over its Caddy site (#290).
+#
 #   bash deploy/deploy.sh --env-only   # check/complete deploy/.env, no deploy
 set -euo pipefail
 
@@ -19,6 +24,13 @@ ENV_ONLY=false
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# The droplet's shared-services interface (laravel-droplet-infra, shared/app.sh).
+SHARED_APP="${SHARED_SERVICES_DIR:-$HOME/laravel-droplet-infra}/shared/app.sh"
+shared() {
+    [ -x "$SHARED_APP" ] || die "$SHARED_APP is missing. Clone laravel-droplet-infra to ~/laravel-droplet-infra (or set SHARED_SERVICES_DIR) and run bash shared/deploy.sh there."
+    "$SHARED_APP" "$@"
+}
 
 # --- .env helpers ----------------------------------------------------------
 
@@ -127,13 +139,9 @@ if is_placeholder "$domain"; then
     domain=$(get_env DOMAIN)
 fi
 
-if is_placeholder "$(get_env ACME_EMAIL)"; then
-    ask ACME_EMAIL "Email for Let's Encrypt certificate notices" "" "" valid_email || true
-fi
-
 if is_placeholder "$(get_env PLATFORM_ADMIN_EMAILS)"; then
     say "Platform admins can open /admin. Register with one of these emails after deploying."
-    ask PLATFORM_ADMIN_EMAILS "Platform admin email(s), comma-separated" "$(get_env ACME_EMAIL)" "" valid_email_list || true
+    ask PLATFORM_ADMIN_EMAILS "Platform admin email(s), comma-separated" "" "" valid_email_list || true
 fi
 
 # Mail: SMTP, or an explicit choice to keep the log mailer (asked once).
@@ -171,36 +179,36 @@ fi
 
 # --- 3. Generated secrets and enforced production settings ------------------
 
-mysql_volume_exists=false
-if command -v docker > /dev/null && docker volume inspect michicast_mysql-data > /dev/null 2>&1; then
-    mysql_volume_exists=true
+# Michicast already has data when its old MySQL volume (before #290) is still
+# there, or its database on the shared MySQL has tables.
+old_mysql_volume=false
+shared_has_data=false
+if command -v docker > /dev/null; then
+    docker volume inspect michicast_mysql-data > /dev/null 2>&1 && old_mysql_volume=true
+    if [ -x "$SHARED_APP" ] && "$SHARED_APP" check > /dev/null 2>&1 \
+        && [ "$(shared tables "$(get_env DB_DATABASE)" | tr -d '[:space:]')" != 0 ]; then
+        shared_has_data=true
+    fi
 fi
+has_data=false
+{ [ "$old_mysql_volume" = true ] || [ "$shared_has_data" = true ]; } && has_data=true
 
 if is_placeholder "$(get_env APP_KEY)"; then
-    [ "$mysql_volume_exists" = true ] && die "APP_KEY is empty but this droplet already has data. Restore the original APP_KEY into $ENV_FILE; a new key can't decrypt stored credentials."
+    [ "$has_data" = true ] && die "APP_KEY is empty but this droplet already has data. Restore the original APP_KEY into $ENV_FILE; a new key can't decrypt stored credentials."
     say "Generating APP_KEY (back up deploy/.env: this key decrypts stored credentials)"
     set_env APP_KEY "base64:$(openssl rand -base64 32)"
 fi
 
-db_pw=$(get_env DB_PASSWORD)
-mysql_pw=$(get_env MYSQL_PASSWORD)
-if is_placeholder "$db_pw" && is_placeholder "$mysql_pw"; then
-    [ "$mysql_volume_exists" = true ] && die "The MySQL volume already exists but DB_PASSWORD is a placeholder. Put the real database password in $ENV_FILE (DB_PASSWORD and MYSQL_PASSWORD)."
-    say "Generating database password"
-    db_pw=$(gen_hex 24)
-    set_env DB_PASSWORD "$db_pw"
-    set_env MYSQL_PASSWORD "$db_pw"
-elif is_placeholder "$mysql_pw"; then
-    set_env MYSQL_PASSWORD "$db_pw"
-elif is_placeholder "$db_pw"; then
-    set_env DB_PASSWORD "$mysql_pw"
-elif [ "$db_pw" != "$mysql_pw" ]; then
-    die "DB_PASSWORD and MYSQL_PASSWORD differ in $ENV_FILE. They must be the same password."
-fi
-if is_placeholder "$(get_env MYSQL_ROOT_PASSWORD)"; then
-    [ "$mysql_volume_exists" = true ] && die "The MySQL volume already exists but MYSQL_ROOT_PASSWORD is a placeholder. Put the real root password in $ENV_FILE."
-    say "Generating MySQL root password"
-    set_env MYSQL_ROOT_PASSWORD "$(gen_hex 24)"
+# The shared MySQL user's password follows DB_PASSWORD on every deploy, so a
+# new one is safe; it's only generated when nothing is set yet. MYSQL_PASSWORD
+# is the pre-#290 name for the same password.
+if is_placeholder "$(get_env DB_PASSWORD)"; then
+    if ! is_placeholder "$(get_env MYSQL_PASSWORD)"; then
+        set_env DB_PASSWORD "$(get_env MYSQL_PASSWORD)"
+    else
+        say "Generating database password"
+        set_env DB_PASSWORD "$(gen_hex 24)"
+    fi
 fi
 if is_placeholder "$(get_env REDIS_PASSWORD)"; then
     say "Generating Redis password"
@@ -217,6 +225,7 @@ set_if_different APP_ENV production
 set_if_different APP_DEBUG false
 set_if_different SESSION_SECURE_COOKIE true
 set_if_different APP_URL "https://$domain"
+set_if_different DB_HOST mysql
 
 [ "$(get_env MAIL_MAILER)" = log ] && warn "MAIL_MAILER=log: emails are only written to the log. Set up SMTP in $ENV_FILE before inviting users."
 say "deploy/.env is complete and production-ready."
@@ -225,6 +234,17 @@ if [ "$ENV_ONLY" = true ]; then exit 0; fi
 # --- 4. Deploy -----------------------------------------------------------------
 
 docker info > /dev/null 2>&1 || die "Can't talk to Docker. If you were just added to the docker group, log out and back in."
+shared check
+valid_domain "$domain" 2> /dev/null || die "DOMAIN in $ENV_FILE isn't a plain hostname: '$domain'."
+
+# Before #290 Michicast ran its own Caddy and MySQL. Its data has to be moved
+# by the migration script, not left behind under an empty shared database.
+if [ "$old_mysql_volume" = true ] && [ "$shared_has_data" != true ]; then
+    die "Michicast's data is still in its own MySQL volume (michicast_mysql-data). Move it to the shared MySQL once with: bash deploy/migrate-to-shared.sh"
+fi
+
+say "Making sure database $(get_env DB_DATABASE) and user $(get_env DB_USERNAME) exist on the shared MySQL"
+printf '%s' "$(get_env DB_PASSWORD)" | shared db "$(get_env DB_DATABASE)" "$(get_env DB_USERNAME)"
 
 say "Building images (pulling fresh base images)"
 docker compose build --pull
@@ -236,6 +256,8 @@ say "Restarting Horizon on the new code"
 docker compose exec -T app php artisan horizon:terminate
 say "Restarting web so nginx picks up the new app container"
 docker compose restart web
+say "Installing the Caddy site for $domain on the shared Caddy"
+sed "s/__DOMAIN__/$domain/g" docker/caddy/michicast.caddy | shared site michicast
 
 say "Checking https://$domain/up"
 for _ in 1 2 3 4 5 6; do
@@ -245,4 +267,4 @@ for _ in 1 2 3 4 5 6; do
     fi
     sleep 10
 done
-die "https://$domain/up did not answer. Check: docker compose ps -a; docker compose logs --tail=100 web app caddy"
+die "https://$domain/up did not answer. Check: docker compose ps -a; docker compose logs --tail=100 web app; docker compose -f ${SHARED_APP%/app.sh}/compose.yaml logs --tail=100 caddy"

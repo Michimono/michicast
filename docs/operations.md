@@ -146,28 +146,35 @@ Back up:
 
 | What | Why |
 | --- | --- |
-| MySQL database (`mysql-data` volume) | All application data. Take a logical dump rather than copying the volume. |
+| Michicast's database on the shared MySQL | All application data. Take a logical dump rather than copying the volume. |
 | `deploy/.env` | Holds `APP_KEY`. Without the same key, destination credentials and 2FA secrets in the dump cannot be decrypted. |
 | Redis AOF (`redis-data` volume) | Optional. Only queued jobs and Horizon metrics. Losing it drops jobs that had not run yet; scheduled runs recover on their own. |
 
-Certificates in `caddy-data` are reissued automatically if lost.
+Certificates belong to the shared Caddy and are reissued automatically if lost.
+
+The commands below connect as Michicast's own database user from a throwaway MySQL client container on the `shared-mysql` network, so they need nothing from the shared services but the network. Run them from `~/michimono`; the first line loads the credentials from `deploy/.env` into this shell only:
+
+```sh
+set -a; . deploy/.env; set +a
+dbclient() { MYSQL_PWD=$DB_PASSWORD docker run --rm -i --network shared-mysql -e MYSQL_PWD mysql:8.0 "$@" -h mysql -u"$DB_USERNAME"; }
+```
 
 Dump the database and copy the env file, then move both off the droplet:
 
 ```sh
-docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction "$MYSQL_DATABASE"' | gzip > ~/michicast-$(date +%F).sql.gz
+dbclient mysqldump --single-transaction --no-tablespaces "$DB_DATABASE" | gzip > ~/michicast-$(date +%F).sql.gz
 cp deploy/.env ~/michicast-env-$(date +%F)
 ```
 
 ### Restore check
 
-Load a dump into a scratch database and confirm it has data, without touching the live one:
+Load a dump into a scratch database and confirm it has data, without touching the live one. Michicast's user can only see its own database, so the scratch database comes from the shared services' interface:
 
 ```sh
-docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREATE DATABASE restore_check"'
-gunzip -c ~/michicast-YYYY-MM-DD.sql.gz | docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" restore_check'
-docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "SELECT COUNT(*) FROM restore_check.users; SELECT COUNT(*) FROM restore_check.migrations;"'
-docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "DROP DATABASE restore_check"'
+printf '%s' "$DB_PASSWORD" | ~/laravel-droplet-infra/shared/app.sh db michicast_restore_check "$DB_USERNAME"
+gunzip -c ~/michicast-YYYY-MM-DD.sql.gz | dbclient mysql michicast_restore_check
+echo 'SELECT COUNT(*) FROM users; SELECT COUNT(*) FROM migrations;' | dbclient mysql michicast_restore_check
+echo 'DROP DATABASE michicast_restore_check' | dbclient mysql
 ```
 
 ### Full restore
@@ -176,7 +183,7 @@ Stop the PHP services, load the dump into the live database, put the matching `d
 
 ```sh
 docker compose stop app horizon scheduler
-gunzip -c ~/michicast-YYYY-MM-DD.sql.gz | docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'
+gunzip -c ~/michicast-YYYY-MM-DD.sql.gz | dbclient mysql "$DB_DATABASE"
 docker compose up -d
 docker compose exec app php artisan migrate --force
 ```
