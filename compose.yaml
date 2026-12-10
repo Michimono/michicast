@@ -1,6 +1,10 @@
-# MySQL data is the mysql-data volume.
-# Redis data is the redis-data volume (AOF). REDIS_HOST=redis in deploy/.env.
-# TLS terminates at the caddy service (ports 80/443). nginx stays internal.
+# Caddy (HTTPS on 80/443) and MySQL are not here: they are the droplet's shared
+# services, run by laravel-droplet-infra (shared/) for every app (#290).
+#   - web joins the external network `edge` as michicast-web; the shared Caddy
+#     proxies to it using docker/caddy/michicast.caddy.
+#   - The PHP services join the external network `shared-mysql`, where the
+#     shared MySQL answers as DB_HOST=mysql.
+# Redis stays here (redis-data volume, AOF). REDIS_HOST=redis in deploy/.env.
 
 name: michicast
 
@@ -17,30 +21,15 @@ x-php: &php
     - deploy/.env
   volumes:
     - app-storage:/var/www/html/storage
+  networks:
+    - default
+    - shared-mysql
   depends_on:
-    mysql:
-      condition: service_healthy
     redis:
       condition: service_healthy
   logging: *logging
 
 services:
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    env_file:
-      - deploy/.env
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    depends_on:
-      - web
-    logging: *logging
-
   app:
     <<: *php
     build:
@@ -58,7 +47,12 @@ services:
     restart: unless-stopped
     depends_on:
       - app
-    # Internal Compose network only -- caddy publishes 80/443 to the host.
+    # No ports: the shared Caddy reaches it on the edge network as michicast-web.
+    networks:
+      default:
+      edge:
+        aliases:
+          - michicast-web
     volumes:
       - app-storage:/var/www/storage:ro
     logging: *logging
@@ -78,31 +72,6 @@ services:
   # process (~30-50 MB RSS) on the 1 GB droplet. Servers card is omitted from the
   # Pulse dashboard. To enable later: add a service like horizon running
   # php artisan pulse:check, set PULSE_SERVER_NAME, and restore <livewire:pulse.servers />.
-
-  mysql:
-    image: mysql:8.0
-    restart: unless-stopped
-    env_file:
-      - deploy/.env
-    command:
-      - --innodb-buffer-pool-size=64M
-      - --performance-schema=OFF
-      - --max-connections=30
-      - --disable-log-bin
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_unicode_ci
-      - --innodb-redo-log-capacity=67108864
-      - --table-open-cache=64
-      - --skip-name-resolve
-    volumes:
-      - mysql-data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 40s
-    logging: *logging
 
   redis:
     image: redis:7-alpine
@@ -124,9 +93,13 @@ services:
       start_period: 10s
     logging: *logging
 
+networks:
+  # Created by laravel-droplet-infra's shared/deploy.sh.
+  edge:
+    external: true
+  shared-mysql:
+    external: true
+
 volumes:
-  mysql-data:
   redis-data:
   app-storage:
-  caddy-data:
-  caddy-config:

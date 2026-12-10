@@ -14,7 +14,7 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        // Caddy terminates TLS and forwards X-Forwarded-* on the Compose network.
+        // The droplet's shared Caddy terminates TLS and forwards X-Forwarded-* over the edge network.
         $middleware->trustProxies(at: '*');
         $middleware->append(AddStrictTransportSecurityHeader::class);
         $middleware->web(append: [

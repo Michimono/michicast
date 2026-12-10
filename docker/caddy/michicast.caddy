@@ -1,0 +1,8 @@
+# Michicast's site on the droplet's shared Caddy (laravel-droplet-infra, shared/).
+# deploy/deploy.sh replaces __DOMAIN__ with DOMAIN from deploy/.env, installs the
+# result as /etc/caddy/sites/michicast.caddy, then validates and reloads Caddy.
+# HSTS and the other security headers come from the app and nginx, not from here.
+__DOMAIN__ {
+	encode zstd gzip
+	reverse_proxy michicast-web:80
+}
